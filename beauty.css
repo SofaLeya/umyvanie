@@ -250,3 +250,13 @@ dialog{width:min(94vw,520px);max-height:90vh;overflow:auto;border:1px solid var(
 #product-form .product-extra summary{min-height:40px;display:flex;align-items:center}
 #product-form .ocr-option{min-height:42px;align-items:center}
 @media(max-width:350px){#product-form .product-fields{gap:5px}#product-form .fld{font-size:.75rem}}
+
+.step-schedule{display:grid;gap:8px}
+.schedule-days{min-width:0;margin:0;padding:0;border:0}
+.schedule-days legend{margin-bottom:6px;color:var(--muted);font-size:.8rem}
+.schedule-days>div{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;max-width:340px}
+.schedule-days label{position:relative;cursor:pointer}
+.schedule-days input{position:absolute;width:1px;height:1px;opacity:0}
+.schedule-days span{display:grid;place-items:center;min-height:36px;border:1px solid var(--line);border-radius:8px;font-size:.8rem}
+.schedule-days input:checked+span{color:var(--accent);background:var(--accent-soft,var(--surface));border-color:var(--accent);font-weight:700}
+.schedule-days input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}

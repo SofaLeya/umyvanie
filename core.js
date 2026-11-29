@@ -1,7 +1,7 @@
 /* Pure data rules shared by the browser and tests. Legacy skin:* keys remain in place. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SkinCore=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-const VERSION=2, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
+const VERSION=3, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
 const clone=x=>JSON.parse(JSON.stringify(x));
 function parse(raw,fallback){if(raw==null)return fallback;try{return JSON.parse(raw)}catch{return fallback}}
 function snapshot(store){const out={};for(let i=0;i<store.length;i++){const k=store.key(i);if(k&&k.startsWith(prefix)&&k!=='skin:lastBackup')out[k]=store.getItem(k)}return out}
@@ -10,23 +10,176 @@ function splitProducts(value){return String(value||'').split(/\s*,\s*/).map(s=>s
 function keyFor(name){return name.toLocaleLowerCase('ru').replace(/\s+/g,' ').trim()}
 function productId(name){let h=2166136261;for(const c of keyFor(name)){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return 'p'+(h>>>0).toString(36)}
 function category(step){const s=(step.name+' '+(step.zone||'')).toLowerCase();if(/spf/.test(s))return 'SPF';if(/сыворот/.test(s))return 'Сыворотка';if(/умы|мицел|wash/.test(s))return 'Очищение';if(/адапал|дифферин/.test(s))return 'Адапален';if(/глаз|век|eye/.test(s))return 'Для глаз';if(/крем/.test(s))return 'Крем';return 'Другое'}
-function migrate(store,defaults){const old=Number(store.getItem('skin:schemaVersion')||0);if(old>=VERSION)return {changed:false,products:parse(store.getItem('skin:products'),[])};
- const snap=snapshot(store), cfg=parse(store.getItem('skin:cfg'),null);if(store.getItem('skin:cfg')&&!cfg)throw Error('Повреждённые настройки: миграция остановлена');
- const existing=parse(store.getItem('skin:products'),[]);if(!Array.isArray(existing))throw Error('Повреждённая косметичка');
- const products=clone(existing), byName=new Map(products.map(p=>[keyFor(p.name),p]));
- const safeCfg=cfg||{};const steps=defaults.map(d=>Object.assign({},d,(safeCfg.steps||{})[d.id]||{})).concat(Array.isArray(safeCfg.custom)?safeCfg.custom:[]);
- for(const step of steps){for(const [field,status] of [['prod','using'],['next','planned']])for(const name of splitProducts(step[field])){
-  let p=byName.get(keyFor(name));if(!p){p={id:productId(name),name,brand:name.split(/\s+/)[0],category:category(step),opened:status==='using'?step.opened||'':'',pao:status==='using'?Number(step.pao)||0:0,remaining:'',status,shop:'',stepIds:[]};products.push(p);byName.set(keyFor(name),p)}
-  if(status==='using'&&p.status==='planned')p.status='using';if(!p.stepIds.includes(step.id))p.stepIds.push(step.id);
- }}
- // Write the safety snapshot first. Leave every legacy key untouched.
- store.setItem('skin2:safety:migration',JSON.stringify({app:'umyvanie',v:1,data:snap,saved:new Date().toISOString()}));
- store.setItem('skin:products',JSON.stringify(products));store.setItem('skin:schemaVersion',String(VERSION));return {changed:true,products};}
-function reconcileProducts(store,defaults){const cfg=parse(store.getItem('skin:cfg'),{})||{},products=parse(store.getItem('skin:products'),[]);if(!Array.isArray(products))throw Error('Повреждённая косметичка');const byName=new Map(products.map(p=>[keyFor(p.name),p]));const steps=defaults.map(d=>Object.assign({},d,(cfg.steps||{})[d.id]||{})).concat(Array.isArray(cfg.custom)?cfg.custom:[]);let changed=false;for(const step of steps)for(const [field,status] of [['prod','using'],['next','planned']])for(const name of splitProducts(step[field])){let p=byName.get(keyFor(name));if(!p){p={id:productId(name),name,brand:name.split(/\s+/)[0],category:category(step),opened:status==='using'?step.opened||'':'',pao:status==='using'?Number(step.pao)||0:0,remaining:'',status,shop:'',stepIds:[]};products.push(p);byName.set(keyFor(name),p);changed=true}if(status==='using'&&p.status==='planned'){p.status='using';changed=true}if(!p.stepIds.includes(step.id)){p.stepIds.push(step.id);changed=true}}if(changed)store.setItem('skin:products',JSON.stringify(products));return products}
+const VITAMIN_C_ID='am-vitamin-c', ARENCIA='Arencia Vitamin C Booster Shot';
+const weekdays=[1,2,3,4,5,6,0];
+
+function dateIndex(date){
+ if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))return NaN;
+ const time=Date.parse(date+'T00:00:00Z');
+ return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===date?time/86400000:NaN;
+}
+function scheduled(schedule,date){
+ if(!schedule||schedule.mode==='daily')return true;
+ const index=dateIndex(date);
+ if(schedule.mode==='alternate'){
+  const elapsed=index-dateIndex(schedule.start);
+  return elapsed>=0&&elapsed%2===0;
+ }
+ if(schedule.mode==='weekdays')return Array.isArray(schedule.days)&&schedule.days.includes(((index+4)%7+7)%7);
+ return true;
+}
+function careAvailability(step,date,{rest,lashMaintenance}){
+ if(step.hidden||!scheduled(step.schedule,date))return 'hidden';
+ if(lashMaintenance&&(step.lash==='am'||step.lash==='pm'&&!scheduled({mode:'weekdays',days:[1,3,5]},date)))return 'hidden';
+ if(rest&&step.adOnly)return 'hidden';
+ return rest&&step.id==='pm-adapalene'?'rest':'due';
+}
+function careCompletion(record,group){
+ const value=record['_'+group];
+ if(value===null)return null;
+ return value===undefined?undefined:!!value;
+}
+
+function vitaminReplacement(cfg){
+ return [...Object.entries(cfg.steps||{}),...(Array.isArray(cfg.custom)?cfg.custom:[]).map(s=>[s.id,s])]
+  .find(([id,step])=>id!==VITAMIN_C_ID&&step?.personalVitaminC)?.[0];
+}
+function stepDefaults(defaults,cfg){
+ return vitaminReplacement(cfg)?defaults.filter(step=>step.id!==VITAMIN_C_ID):defaults;
+}
+function coalesceVitaminProduct(products,cfg){
+ const expectedName=keyFor(ARENCIA);
+ const matches=products.filter(p=>typeof p?.name==='string'&&keyFor(p.name)===expectedName);
+ if(!matches.length)return products;
+ // Preserve a manually created card's identity and metadata when a default card also exists.
+ const defaultId=productId(ARENCIA);
+ const primary=matches.find(p=>p.id!==defaultId)||matches[0];
+ const duplicate=matches.find(p=>p.id===defaultId&&p!==primary);
+ const replacement=vitaminReplacement(cfg);
+ const ids=[...(primary.stepIds||[]),...(duplicate?.stepIds||[])];
+ const stepIds=[...new Set(ids.map(id=>id===VITAMIN_C_ID&&replacement?replacement:id))];
+ if(!duplicate&&JSON.stringify(stepIds)===JSON.stringify(primary.stepIds))return products;
+ const status=primary.status==='planned'&&duplicate?.status==='using'?'using':primary.status;
+ return products.filter(p=>p!==duplicate).map(p=>p===primary?{...primary,status,stepIds}:p);
+}
+function normalizeBackupData(data){
+ const products=parse(data['skin:products'],null);
+ if(!Array.isArray(products))return data;
+ const normalized=coalesceVitaminProduct(products,parse(data['skin:cfg'],{})||{});
+ return normalized===products?data:{...data,'skin:products':JSON.stringify(normalized)};
+}
+function configuredSteps(defaults,cfg){
+ return stepDefaults(defaults,cfg).map(d=>Object.assign({},d,(cfg.steps||{})[d.id]||{}))
+  .concat(Array.isArray(cfg.custom)?cfg.custom:[]);
+}
+function updateVitaminC(cfg,products,defaults){
+ const vitamin=defaults.find(d=>d.id===VITAMIN_C_ID);
+ if(!vitamin)return false;
+ const vitaminOverride=cfg.steps?.[vitamin.id];
+ const legacy=vitaminOverride&&!vitaminOverride.personalVitaminC
+  ? {...vitamin,...vitaminOverride}
+  : configuredSteps(defaults,cfg).find(step=>step.id!==vitamin.id&&!step.personalVitaminC&&
+  (/витамин(?:ом|а)?\s*[cс](?![a-zа-я])|vit(?:amin)?\.?\s*c(?![a-z])|ascorb|аскорбин/i.test([step.name,step.prod,step.next].join(' '))||
+    products.some(p=>p.status==='planned'&&p.stepIds?.includes(step.id)&&/arencia vitamin c/i.test(p.name)))&&
+  (step.planned||step.hidden||!step.prod&&step.next||products.some(p=>p.status==='planned'&&p.stepIds?.includes(step.id))));
+ if(!legacy)return false;
+
+ const oldNames=new Set(splitProducts(legacy.next).concat(splitProducts(legacy.prod)).map(keyFor));
+ for(const p of products){
+  if(keyFor(p.name)!==keyFor(ARENCIA)&&oldNames.has(keyFor(p.name))&&p.stepIds?.includes(legacy.id)){
+   p.stepIds=p.stepIds.filter(id=>id!==legacy.id);
+   if(p.status==='planned'&&!p.stepIds.length)p.status='archive';
+  }
+ }
+ const custom=Array.isArray(cfg.custom)?cfg.custom.find(step=>step.id===legacy.id):null;
+ const overrides=cfg.steps||(cfg.steps={});
+ Object.assign(custom||(overrides[legacy.id]||={}),vitamin,{id:legacy.id,personalVitaminC:true,next:'',opened:'',pao:0,lash:null,adOnly:false,kind:null,opt:false});
+ const order=cfg.order||(cfg.order={});
+ if(Array.isArray(order.pm))order.pm=order.pm.filter(id=>id!==legacy.id);
+ if(Array.isArray(order.am))order.am=order.am.filter(id=>id!==legacy.id&&id!==vitamin.id);
+ return true;
+}
+function syncProducts(products,steps){
+ const byName=new Map(products.map(p=>[keyFor(p.name),p]));
+ let changed=false;
+ for(const step of steps)for(const [field,status] of [['prod',step.planned?'planned':'using'],['next','planned']]){
+  for(const name of splitProducts(step[field])){
+   let product=byName.get(keyFor(name));
+   if(!product){
+    product={id:productId(name),name,brand:name.split(/\s+/)[0],category:category(step),opened:status==='using'?step.opened||'':'',pao:status==='using'?Number(step.pao)||0:0,remaining:'',status,shop:'',stepIds:[]};
+    products.push(product);byName.set(keyFor(name),product);changed=true;
+   }
+   if(status==='using'&&product.status==='planned'){product.status='using';changed=true}
+   if(!product.stepIds?.includes(step.id)){(product.stepIds||=[]).push(step.id);changed=true}
+  }
+ }
+ return changed;
+}
+function migrate(store,defaults){
+ const old=Number(store.getItem('skin:schemaVersion')||0);
+ const products=parse(store.getItem('skin:products'),[]);
+ if(old>=VERSION)return {changed:false,products};
+ const cfg=parse(store.getItem('skin:cfg'),null);
+ if(store.getItem('skin:cfg')&&(!cfg||typeof cfg!=='object'||Array.isArray(cfg)))throw Error('Повреждённые настройки: миграция остановлена');
+ if(!Array.isArray(products))throw Error('Повреждённая косметичка');
+ const safeCfg=cfg||{}, safeProducts=clone(products);
+ const cfgChanged=updateVitaminC(safeCfg,safeProducts,defaults);
+ const steps=configuredSteps(defaults,safeCfg);
+ // A pre-existing cosmetics bag may contain intentionally removed default products.
+ syncProducts(safeProducts,old<2?steps:steps.filter(step=>step.id===VITAMIN_C_ID||step.personalVitaminC));
+ store.setItem('skin2:safety:migration',JSON.stringify({app:'umyvanie',v:1,data:snapshot(store),saved:new Date().toISOString()}));
+ if(cfgChanged)store.setItem('skin:cfg',JSON.stringify(safeCfg));
+ const normalized=coalesceVitaminProduct(safeProducts,safeCfg);
+ store.setItem('skin:products',JSON.stringify(normalized));
+ store.setItem('skin:schemaVersion',String(VERSION));
+ return {changed:true,products:normalized};
+}
+function reconcileProducts(store,defaults,stepId){
+ const cfg=parse(store.getItem('skin:cfg'),{})||{},products=parse(store.getItem('skin:products'),[]);
+ if(!Array.isArray(products))throw Error('Повреждённая косметичка');
+ const steps=configuredSteps(defaults,cfg);
+ if(syncProducts(products,stepId?steps.filter(step=>step.id===stepId):steps))store.setItem('skin:products',JSON.stringify(products));
+ return products;
+}
+// Upgrade legacy settings before merging so a newer local schema version cannot mask them.
+function upgradeBackupData(data,defaults){
+ if(!data['skin:cfg']||Number(data['skin:schemaVersion'])>=VERSION)return data;
+ const entries=new Map(Object.entries(data)), keys=[...entries.keys()];
+ const store={
+  length:keys.length,
+  key:i=>keys[i],
+  getItem:key=>entries.get(key)??null,
+  setItem:(key,value)=>{if(key.startsWith(prefix))entries.set(key,value)}
+ };
+ migrate(store,defaults);
+ return Object.fromEntries(entries);
+}
+function object(value){return value!==null&&typeof value==='object'&&!Array.isArray(value)}
+function mergeConfig(local,incoming,conflicts,path){
+ const result={...local};
+ for(const [key,value] of Object.entries(incoming)){
+  const field=path+' / '+key;
+  if(!Object.hasOwn(result,key)){result[key]=value;continue}
+  if(JSON.stringify(result[key])===JSON.stringify(value))continue;
+  if(key==='custom'&&Array.isArray(result[key])&&Array.isArray(value)){
+   const steps=new Map(result[key].map(step=>[step.id,step]));
+   for(const step of value){
+    steps.set(step.id,steps.has(step.id)?mergeConfig(steps.get(step.id),step,conflicts,field+' / '+step.id):step);
+   }
+   result[key]=[...steps.values()];
+  }else if(key!=='schedule'&&object(result[key])&&object(value)){
+   result[key]=mergeConfig(result[key],value,conflicts,field);
+  }else conflicts.push(field);
+ }
+ return result;
+}
 function mergeData(local,incoming){const out={...local},conflicts=[];for(const [k,v] of Object.entries(incoming)){if(!(k in out)){out[k]=v;continue}if(out[k]===v)continue;
+ if(k==='skin:cfg'){
+  out[k]=JSON.stringify(mergeConfig(parse(out[k],{}),parse(v,{}),conflicts,k));continue;
+ }
  if(k==='skin:products'){const a=parse(out[k],[]),b=parse(v,[]);if(Array.isArray(a)&&Array.isArray(b)){const map=new Map(a.map(p=>[p.id,p]));for(const p of b){if(!map.has(p.id))map.set(p.id,p);else if(JSON.stringify(map.get(p.id))!==JSON.stringify(p))conflicts.push(k+' / '+p.name)}out[k]=JSON.stringify([...map.values()]);continue}}
  if(day.test(k)||k.startsWith('skin:diary:')){const a=parse(out[k],{}),b=parse(v,{});if(a&&b&&typeof a==='object'&&typeof b==='object'){for(const [f,x] of Object.entries(b)){if(!(f in a))a[f]=x;else if(JSON.stringify(a[f])!==JSON.stringify(x))conflicts.push(k+' / '+f)}out[k]=JSON.stringify(a);continue}}
- conflicts.push(k)}return {data:out,conflicts}}
-function analytics(store,now,range){const dates=[],points=[];let applied=0,done=0,possible=0,careDays=0;for(let i=range-1;i>=0;i--){const d=new Date(now+'T12:00:00');d.setDate(d.getDate()-i);const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const skin=parse(store.getItem('skin:diary:'+k),{}),care=parse(store.getItem('skin:'+k),{});dates.push(k);if(skin&&skin.s)points.push({date:k,score:skin.s,irritation:(skin.t||[]).some(t=>['покраснение','жжение','стянуто'].includes(t))?1:0,peeling:(skin.t||[]).includes('шелушится')?1:0});if(care&&care['pm-adapalene'])applied++;if(care&&Object.keys(care).some(x=>!x.startsWith('_'))){careDays++;possible+=2;done+=Number(!!care._am)+Number(!!care._pm)}}return {dates,points,applied,careDays,adapaleneFrequency:careDays?Math.round(applied/careDays*100):null,completion:possible?Math.round(done/possible*100):null}}
-return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,analytics};
+ conflicts.push(k)}return {data:normalizeBackupData(out),conflicts}}
+function analytics(store,now,range){const dates=[],points=[];let applied=0,done=0,possible=0,careDays=0;for(let i=range-1;i>=0;i--){const d=new Date(now+'T12:00:00');d.setDate(d.getDate()-i);const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const skin=parse(store.getItem('skin:diary:'+k),{}),care=parse(store.getItem('skin:'+k),{});dates.push(k);if(skin&&skin.s)points.push({date:k,score:skin.s,irritation:(skin.t||[]).some(t=>['покраснение','жжение','стянуто'].includes(t))?1:0,peeling:(skin.t||[]).includes('шелушится')?1:0});if(care&&care['pm-adapalene'])applied++;if(care&&Object.keys(care).some(x=>!x.startsWith('_'))){careDays++;for(const group of ['am','pm']){const value=careCompletion(care,group);if(value!==null){possible++;done+=Number(!!value)}}}}return {dates,points,applied,careDays,adapaleneFrequency:careDays?Math.round(applied/careDays*100):null,completion:possible?Math.round(done/possible*100):null}}
+return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,VITAMIN_C_ID,ARENCIA};
 });

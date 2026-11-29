@@ -1,9 +1,14 @@
 (function(){
   "use strict";
-  const PREFIX = "skin:", SHIFT = 5*3600*1000, DAY = 86400000;
+  const PREFIX = "skin:", DAY = 86400000, C = SkinCore;
   const p2 = n => String(n).padStart(2,"0");
   const fmtK = d => d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate());
-  const dayKey = t => fmtK(new Date(t - SHIFT));
+  const careDate = t => {
+    const date = new Date(t);
+    if(date.getHours()<5) date.setDate(date.getDate()-1);
+    return date;
+  };
+  const dayKey = t => fmtK(careDate(t));
   const kDate = k => new Date(k+"T12:00:00");
   const addDays = (k,n) => { const d = kDate(k); d.setDate(d.getDate()+n); return fmtK(d); };
   const addMonths = (k,m) => { const d = kDate(k); d.setMonth(d.getMonth()+m); return fmtK(d); };
@@ -23,7 +28,8 @@
     // начало курса = самый ранний отмеченный адапален (после последнего «Начать заново»)
     let best = null, from = "";
     try{ from = localStorage.getItem(PREFIX+"reset") || ""; }catch(e){}
-    eachDay((k,key)=>{ if(k < from) return; let v={}; try{ v = JSON.parse(localStorage.getItem(key))||{}; }catch(e){} if(v["pm-adapalene"] && (!best || k < best)) best = k; });
+    eachDay(k=>{ if(k!==today&&k>=from&&load(k)["pm-adapalene"]&&(!best||k<best)) best = k; });
+    if(state["pm-adapalene"]&&today>=from&&(!best||today<best)) best = today;
     return best;
   }
   function firstDayWith(ids){
@@ -35,6 +41,8 @@
   // ---------- шаги по умолчанию ----------
   const DEF = [
     {id:"am-wash", g:"am", name:"Умыться", prod:"SaliZink на лоб и нос, Kora на щёки и подбородок", next:"SaliZink на лоб и нос, Aravia Galactomyces на щёки и подбородок", notes:[], zone:"split"},
+    {id:C.VITAMIN_C_ID, g:"am", name:"Сыворотка с витамином C", prod:C.ARENCIA, planned:true, hidden:true, zone:"full",
+      schedule:{mode:"weekdays",days:[1,4]}, notes:["Наноси на сухую кожу. Начни с 2 раз в неделю. Через 2 недели при хорошей переносимости можно увеличить до 3 раз"]},
     {id:"am-brow", g:"am", name:"Сыворотка на брови", prod:"Almea", lash:"am", zone:"brows", notes:["Только брови, ресницы утром не нужно. Если краситься, за 20 минут до макияжа."]},
     {id:"am-eye", g:"am", name:"Крем для век", prod:"Clean+ Total Repair", next:"Vivienne Sabo", zone:"eyecream", notes:["По косточке под глазом и под бровью. Не у самых ресниц."]},
     {id:"am-serum", g:"am", name:"Сыворотка на лоб и нос", prod:"Librederm Seracin", zone:"tzone", notes:["С серой и цинком, щёки и подбородок пропускай."]},
@@ -52,7 +60,6 @@
   ];
   const DEFMAP = Object.fromEntries(DEF.map(s => [s.id, s]));
   const ZONES = [["","без схемы"],["wash","всё лицо"],["full","лицо без глаз и губ"],["fullneck","лицо и шея"],["tzone","лоб и нос"],["cheeks","щёки и подбородок"],["split","лоб и нос + щёки отдельно"],["eyecream","веки"],["brows","брови"],["lashbrow","ресницы и брови"],["adapalene","лицо мимо глаз, губ, складок"],["neck","шея и декольте"]];
-  const FIELDS = ["name","prod","next","notes","pao","opened","zone","opt","hidden","min"];
 
   let migrationError = "";
   try { SkinCore.migrate(localStorage, DEF); } catch(e) { migrationError = e.message; try{localStorage.setItem("skin2:safety:corrupt",JSON.stringify({app:"umyvanie",v:1,data:SkinCore.snapshot(localStorage)}))}catch(x){} }
@@ -70,9 +77,15 @@
     return e;
   }
   function order(g){
-    const ids = DEF.filter(s=>s.g===g).map(s=>s.id).concat(cfg.custom.filter(s=>s.g===g).map(s=>s.id));
+    const steps = C.stepDefaults(DEF,cfg).map(s=>eff(s.id)).concat(cfg.custom).filter(s=>s.g===g);
+    const ids = steps.map(s=>s.id);
+    const vitamin = steps.find(s=>s.id===C.VITAMIN_C_ID||s.personalVitaminC);
     const o = (cfg.order[g]||[]).filter(id => ids.includes(id));
-    ids.forEach(id => { if(!o.includes(id)) o.push(id); });
+    ids.forEach(id => {
+      if(o.includes(id)) return;
+      if(id===vitamin?.id&&o.includes("am-wash")) o.splice(o.indexOf("am-wash")+1,0,id);
+      else o.push(id);
+    });
     return o;
   }
   function expiry(e){
@@ -131,7 +144,40 @@
   let cheeksPrev = false;
   const openIds = new Set(), edOpen = new Set(), asking = new Set();
   function syncDay(){ const k = dayKey(Date.now()); if(k!==today){ if(sel===today) sel=k; today=k; state=load(k); } }
+  function refreshDay(){ if(dayKey(Date.now())!==today) render(); }
+  setInterval(refreshDay,60000);
   const boxes = () => [...document.querySelectorAll(".step input")];
+  const isDue = box => box && !box.disabled && !box.closest("li").hidden;
+  const groups = ["am","pm"];
+  const LASH_START = "2026-10-21";
+  const planPrefix = "plan:";
+  let plans = [];
+
+  // Store effective dates for days without checkmarks, where there is no completion record.
+  function rememberPlan(start,lashStart){
+    const plan = {start,lashStart,eod:!!cfg.eod};
+    groups.forEach(g=>{
+      plan[g] = order(g).map(eff).filter(step=>!step.hidden&&!step.opt).map(step=>({
+        id:step.id, schedule:step.schedule, lash:step.lash, adOnly:step.adOnly
+      })).sort((a,b)=>a.id.localeCompare(b.id));
+    });
+    plans = Object.keys(localStorage).filter(k=>k.startsWith(PREFIX+planPrefix))
+      .map(k=>k.slice((PREFIX+planPrefix).length)).filter(k=>k<=today).sort().reverse();
+    const latest = plans[0];
+    if(!latest||JSON.stringify(load(planPrefix+latest))!==JSON.stringify(plan)){
+      save(planPrefix+today,plan);
+      if(latest!==today) plans.unshift(today);
+    }
+  }
+  function hasPlannedCare(k,g,st){
+    const effective = plans.find(date=>date<=k);
+    if(!effective) return true;
+    const plan = load(planPrefix+effective);
+    const n = plan.start ? daysBetween(plan.start,k)+1 : 0;
+    const rest = (n<=21||plan.eod)&&n>0&&!!load(addDays(k,-1))["pm-adapalene"]&&!st["pm-adapalene"];
+    const lashMaintenance = daysBetween(plan.lashStart,k)>=90;
+    return !Array.isArray(plan[g])||plan[g].some(step=>C.careAvailability(step,k,{rest,lashMaintenance})==="due");
+  }
 
   // ---------- списки шагов ----------
   function buildLists(){
@@ -170,7 +216,7 @@
   // ---------- главный рендер ----------
   function render(){
     syncDay();
-    const now = new Date(Date.now()-SHIFT);
+    const now = careDate(Date.now());
     $("date").textContent = now.toLocaleDateString("ru-RU",{weekday:"long",day:"numeric",month:"long"});
     const start = getStart();
     const n = start ? daysBetween(start, today) + 1 : 0;   // день курса, 0 = ещё не начат
@@ -210,11 +256,11 @@
     $("phase-hint").textContent = hints.join(" ");
 
     // курс сыворотки для ресниц: 90 дней каждый день, потом пн/ср/пт вечером (начало 21 октября 2026)
-    const LASH_START = "2026-10-21";
     const lsMark = firstDayWith(["pm-lash","am-brow"]) || (state["pm-lash"]||state["am-brow"] ? today : null);
     const ls = (!lsMark || LASH_START < lsMark) ? LASH_START : lsMark;
     const ln = daysBetween(ls, today) + 1;
-    const maint = ln > 90, maintDay = [1,3,5].includes(now.getDay());
+    const maint = ln > 90;
+    rememberPlan(start,ls);
     const lashSt = maint ? "Поддержка: только вечером по пн, ср и пт." : "Курс: день "+ln+" из 90"+(ln>=84 ? ". Скоро переход на поддержку, пн/ср/пт." : ".");
 
     // SPF по сезону и закат в Петербурге
@@ -233,23 +279,21 @@
     // применяем к шагам
     document.querySelectorAll("ol li[data-id]").forEach(li=>{
       const id = li.dataset.id, e = eff(id); if(!e) return;
-      let hidden = !!e.hidden, dyn = "", name = e.name, prod = e.prod||"";
-      if(e.lash==="am" && maint) hidden = true;
-      if(e.lash==="pm" && maint && !maintDay) hidden = true;
+      const availability = C.careAvailability(e,today,{rest,lashMaintenance:maint});
+      let dyn = "", name = e.name, prod = e.prod||"";
       if(e.lash) dyn = lashSt;
-      if(e.adOnly && rest) hidden = true;
       if(id==="am-spf"){ if(!prod) prod = (mon>=10 || mon<=2) ? "Skin1004 Air-Fit Light SPF 30" : "Goodal Heartleaf SPF 50+"; dyn = sun; }
       if(id==="pm-buffer" && rest) dyn = "Сегодня без адапалена, просто увлажнить.";
       if(id==="pm-adapalene"){
         li.classList.toggle("rest", rest);
-        li.querySelector("input").disabled = rest;
+        li.querySelector("input").disabled = availability!=="due";
         if(rest) name = "Адапален: сегодня отдых";
         else if(cfg.cheeks && !cheekDay){ name = "Адапален на лоб и нос"; dyn = "Щёки сегодня пропускаешь, им хватит 2–3 раз в неделю."; }
         else if(cfg.cheeks) dyn = "Сегодня день для щёк, наносишь на всё лицо.";
         const fb = li.querySelector(".facebox"), z = (cfg.cheeks && !cheekDay) ? "adt" : (e.zone||"adapalene");
         if(fb && fb.dataset.z !== z){ fb.dataset.z = z; fb.innerHTML = face(z); }
       }
-      li.hidden = hidden;
+      li.hidden = availability==="hidden";
       li.querySelector(".nm").textContent = name;
       li.querySelector(".prod").textContent = prod;
       li.querySelector(".dyn").textContent = dyn;
@@ -273,20 +317,26 @@
     const bx = boxes();
     bx.forEach(b => b.checked = !!state[b.id]);
     let changed = false;
-    ["am","pm"].forEach(g=>{
-      const req = bx.filter(b => b.dataset.g===g && !b.dataset.opt && !b.closest("li").hidden && !b.disabled);
-      const k = req.filter(b=>b.checked).length, done = k===req.length;
+    groups.forEach(g=>{
+      const gv = bx.filter(b=>b.dataset.g===g&&isDue(b));
+      const req = gv.filter(b=>!b.dataset.opt);
+      const k = req.filter(b=>b.checked).length;
+      const completion = req.length ? Number(k===req.length) : null;
       const el = $("c-"+g);
-      el.textContent = done ? "готово" : k+" из "+req.length;
-      el.classList.toggle("done", done);
-      if((state["_"+g]||0) !== (done?1:0)){ state["_"+g] = done?1:0; changed = true; }
-      const gv = bx.filter(b=>b.dataset.g===g && !b.closest("li").hidden && !b.disabled), gk = gv.filter(b=>b.checked).length, gb = $("all-"+g);
+      el.textContent = completion===null ? "нет процедур" : completion ? "готово" : k+" из "+req.length;
+      el.classList.toggle("done", completion===1);
+      if(state["_"+g]!==completion){ state["_"+g] = completion; changed = true; }
+      const gk = gv.filter(b=>b.checked).length, gb = $("all-"+g);
       const gon = gv.length>0 && gk===gv.length, gmix = gk>0 && !gon;
+      gb.hidden = !gv.length;
       gb.classList.toggle("on",gon); gb.classList.toggle("mix",gmix); gb.setAttribute("aria-checked",gmix?"mixed":String(gon));
       gb.querySelector(".gt").textContent = gon ? "Готово" : "Отметить всё: "+(g==="am"?"утро":"вечер");
     });
     if(changed && Object.keys(state).some(k => k[0] !== "_")) save(today, state);
 
+    if(!C.scheduled(eff("pm-adapalene").schedule,today)||eff("pm-adapalene").hidden){
+      pn.textContent = "Сегодня адапален не запланирован.";
+    }
     renderCal(n, rest, start);
     renderDiary();
     if(window.Skin2 && Skin2.ready) Skin2.render();
@@ -295,12 +345,14 @@
   // ---------- план адапалена ----------
   function computePlan(n, rest, start){
     const plan = new Set();
-    let prev = !!state["pm-adapalene"] || !rest;   // сегодня: был или по плану
+    const step = eff("pm-adapalene");
+    let prev = !!state["pm-adapalene"] || C.careAvailability(step,today,{rest})==="due";
     const course = start ? n : 1;
     for(let i=1;i<=75;i++){
       const eodI = course+i <= 21 || !!cfg.eod;
-      const ad = eodI ? !prev : true;
-      if(ad) plan.add(addDays(today,i));
+      const date = addDays(today,i);
+      const ad = C.careAvailability(step,date,{rest:eodI&&prev})==="due";
+      if(ad) plan.add(date);
       prev = ad;
     }
     return plan;
@@ -309,10 +361,14 @@
   // ---------- выполнение ----------
   function dayDone(k){
     const st = k===today ? state : load(k);
-    const a = st._am!=null ? !!st._am : !!(st["am-wash"] && st["am-cream"]);
-    const p = st._pm!=null ? !!st._pm : !!st["pm-wash"];
-    return [a,p];
+    return groups.map(g=>{
+      const completion = C.careCompletion(st,g);
+      if(completion!==undefined) return completion;
+      if(!hasPlannedCare(k,g,st)) return null;
+      return g==="am" ? !!(st["am-wash"]&&st["am-cream"]) : !!st["pm-wash"];
+    });
   }
+  const completeDay = periods => periods.includes(true)&&!periods.includes(false);
 
   const SC = ["#ff5a5a","#ff9a4d","#e8c547","#9bd36b","#46cf8a"];
   const SCL = ["плохо","так себе","норм","хорошо","отлично"];
@@ -322,7 +378,7 @@
   function renderCal(n, rest, start){
     const plan = computePlan(n, rest, start);
     const wrap = $("days"); wrap.innerHTML = "";
-    const now = new Date(Date.now()-SHIFT);
+    const now = careDate(Date.now());
     const vm = new Date(now.getFullYear(), now.getMonth()+calOffset, 1);
     const title = vm.toLocaleDateString("ru-RU",{month:"long", year:"numeric"}).replace(" г.","");
     $("cal-title").textContent = title.charAt(0).toUpperCase()+title.slice(1);
@@ -330,7 +386,7 @@
     document.querySelectorAll("#cal-tabs button").forEach(b => b.classList.toggle("on", b.dataset.m===calMode));
     $("cal-legend").textContent = calMode==="ad" ? "Закрашено - был адапален, пунктир - по плану. Нажми на день, чтобы поправить или записать, как была кожа."
       : calMode==="skin" ? "Цвет - как была кожа, от красного (плохо) до зелёного (отлично). Оранжевая обводка - было раздражение."
-      : "Полный кружок - сделаны и утро, и вечер, половинка - что-то одно.";
+      : "Полный кружок — выполнен весь запланированный уход. Половинка — завершена одна из двух частей ухода.";
     const lead = (vm.getDay()+6)%7, dim = new Date(vm.getFullYear(), vm.getMonth()+1, 0).getDate();
     for(let i=0;i<lead;i++) wrap.appendChild(document.createElement("div"));
     for(let d=1; d<=dim; d++){
@@ -341,7 +397,7 @@
       let cls = "dot", style = "", tip = d+"";
       if(calMode==="ad"){
         if(st["pm-adapalene"]){ cls += " on"; tip += " · адапален был"; }
-        else if(isFuture ? plan.has(k) : (isToday && !rest)){ cls += " plan"; tip += " · по плану адапален"; }
+        else if(isFuture ? plan.has(k) : (isToday && C.careAvailability(eff("pm-adapalene"),k,{rest})==="due")){ cls += " plan"; tip += " · по плану адапален"; }
       } else if(calMode==="skin"){
         const dd = isFuture ? {} : load("diary:"+k);
         if(dd.s){ cls += " sk"; style = "background:"+SC[dd.s-1]; tip += " · кожа: "+SCL[dd.s-1]; }
@@ -349,8 +405,8 @@
         if(dd.t && dd.t.length) tip += " · "+dd.t.join(", ");
       } else if(!isFuture){
         const [a,p] = dayDone(k);
-        if(a && p) cls += " on"; else if(a || p) cls += " half";
-        tip += a&&p ? " · всё сделано" : a ? " · только утро" : p ? " · только вечер" : "";
+        if(completeDay([a,p])){ cls += " on"; tip += " · всё сделано"; }
+        else if(a||p){ cls += " half"; tip += a ? " · только утро" : " · только вечер"; }
       }
       el.className = "day"+(isToday?" today":"")+(isFuture?" future":"")+(k===sel?" sel":"");
       el.innerHTML = '<span class="'+cls+'"'+(style?' style="'+style+'"':'')+'>'+d+'</span>';
@@ -365,21 +421,29 @@
     }
     // статистика
     let streak = 0, k = today;
-    const [ta,tp] = dayDone(today);
-    if(!(ta && tp)) k = addDays(today,-1);
-    for(let i=0;i<500;i++){ const [a,p] = dayDone(k); if(!(a&&p)) break; streak++; k = addDays(k,-1); }
+    if(!completeDay(dayDone(today))) k = addDays(today,-1);
+    for(let i=0;i<500;i++){
+      const periods = dayDone(k);
+      if(periods.includes(false)) break;
+      if(completeDay(periods)) streak++;
+      k = addDays(k,-1);
+    }
     const first = firstDayWith(null);
     const mStart = fmtK(vm), mEnd = fmtK(new Date(vm.getFullYear(), vm.getMonth()+1, 0));
-    let from = first && first > mStart ? first : mStart, to = mEnd < today ? mEnd : today;
-    if(to===today && !(ta && tp)) to = addDays(today,-1);
-    let tot = 0, am = 0, pm = 0;
-    if(first) for(let x = from; x <= to; x = addDays(x,1)){ const [a,p] = dayDone(x); tot++; if(a) am++; if(p) pm++; }
-    const pc = v => Math.round(v*100/tot)+"%";
+    const from = first && first > mStart ? first : mStart;
+    let to = mEnd < today ? mEnd : today;
+    if(to===today && !completeDay(dayDone(today))) to = addDays(today,-1);
+    const totals = [0,0], done = [0,0];
+    if(first) for(let x=from;x<=to;x=addDays(x,1)) dayDone(x).forEach((completed,i)=>{
+      if(completed!==null){ totals[i]++; done[i]+=Number(completed); }
+    });
+    const pc = i => totals[i] ? Math.round(done[i]*100/totals[i])+"%" : "—";
     let s = "Серия: <b>"+streak+" "+plural(streak,"день","дня","дней")+"</b> подряд всё сделано.";
-    if(tot >= 3){
-      s += " За "+(calOffset===0?"этот месяц":"месяц")+": утро <b>"+pc(am)+"</b>, вечер <b>"+pc(pm)+"</b>.";
-      if(am - pm >= 3) s += " Чаще пропускаешь вечер.";
-      else if(pm - am >= 3) s += " Чаще пропускаешь утро.";
+    if(Math.max(...totals)>=3){
+      s += " За "+(calOffset===0?"этот месяц":"месяц")+": утро <b>"+pc(0)+"</b>, вечер <b>"+pc(1)+"</b>.";
+      const missed = totals.map((total,i)=>total-done[i]);
+      if(totals.every(Boolean)&&missed[1]-missed[0]>=3) s += " Чаще пропускаешь вечер.";
+      else if(totals.every(Boolean)&&missed[0]-missed[1]>=3) s += " Чаще пропускаешь утро.";
     }
     $("stats").innerHTML = s;
   }
@@ -403,9 +467,9 @@
     editDiary(d=>{ const s = new Set(d.t||[]); if(s.has(t)) s.delete(t); else { s.add(t); if(t==="спокойная") IRRT.concat(["высыпания"]).forEach(x=>s.delete(x)); else if(IRRT.includes(t)) s.delete("спокойная"); } d.t = [...s]; }); render(); });
   $("dp-note").addEventListener("input", e=>{ const v = e.target.value; editDiary(d=>{ d.n = v.trim() ? v : ""; }); });
   $("dp-today").addEventListener("click", ()=>{ sel = today; calOffset = 0; render(); });
-  $("dp-ad").addEventListener("change", e=>{ setAd(sel, e.target.checked); render(); });
+  $("dp-ad").addEventListener("change", e=>{ const date = sel; setAd(date, e.target.checked); render(); if(date===today) save(today,state); });
   function setAd(k, val){
-    if(k===today){ state["pm-adapalene"] = val; state["ad-cheeks"] = val && (!cfg.cheeks || !cheeksPrev); save(today, state); }
+    if(k===today){ state["pm-adapalene"] = val; state["ad-cheeks"] = val && (!cfg.cheeks || !cheeksPrev); }
     else { const st = load(k); st["pm-adapalene"] = val; st["ad-cheeks"] = val; save(k, st); }
   }
 
@@ -413,19 +477,22 @@
   document.addEventListener("change", e=>{
     const b = e.target;
     if(b.matches && b.matches(".step input")){
-      syncDay();
-      if(b.id==="pm-adapalene") setAd(today, b.checked);
-      else { state[b.id] = b.checked; save(today, state); }
-      render();
+      const checked = b.checked;
+      refreshDay();
+      if(!isDue(b)) return;
+      if(b.id==="pm-adapalene") setAd(today, checked);
+      else state[b.id] = checked;
+      render(); save(today,state);
     }
   });
   ["am","pm"].forEach(g=>{
     $("all-"+g).addEventListener("click", ()=>{
-      syncDay();
-      const vis = boxes().filter(b => b.dataset.g===g && !b.closest("li").hidden && !b.disabled);
+      refreshDay();
+      const vis = boxes().filter(b => b.dataset.g===g && isDue(b));
+      if(!vis.length) return;
       const val = !vis.every(b => b.checked);
       vis.forEach(b => { if(b.id==="pm-adapalene") setAd(today, val); else state[b.id] = val; });
-      save(today, state); render();
+      render(); save(today, state);
     });
   });
   document.addEventListener("click", e=>{
@@ -479,17 +546,18 @@
   function updateTimers(){
     document.querySelectorAll(".timer").forEach(btn=>{
       const id = btn.dataset.for, end = timers[id];
-      if(end && end !== "done"){ const left = Math.max(0, Math.round((end-Date.now())/1000)); btn.textContent = Math.floor(left/60)+":"+p2(left%60); btn.classList.add("running"); }
+      if(end && end !== "done"){ const left = Math.max(0, Math.round((end.at-Date.now())/1000)); btn.textContent = Math.floor(left/60)+":"+p2(left%60); btn.classList.add("running"); }
       else { btn.classList.remove("running"); btn.textContent = end==="done" ? "Готово" : "Таймер "+btn.dataset.min+" мин"; }
     });
   }
   function tick(){
     Object.keys(timers).forEach(id=>{
-      const end = timers[id]; if(end==="done" || end > Date.now()) return;
+      const end = timers[id]; if(end==="done" || end.at > Date.now()) return;
+      refreshDay();
+      if(end.date!==today||!isDue($(id))){ delete timers[id]; return; }
       timers[id] = "done";
       setTimeout(()=>{ if(timers[id]==="done"){ delete timers[id]; updateTimers(); } }, 5000);
-      syncDay();
-      if(!state[id]){ state[id] = true; save(today, state); render(); }
+      if(!state[id]){ state[id] = true; render(); save(today,state); }
       try{ navigator.vibrate && navigator.vibrate([300,150,300]); }catch(e){}
       try{ const c=new (window.AudioContext||window.webkitAudioContext)(), o=c.createOscillator(), g=c.createGain(); o.frequency.value=880; o.connect(g); g.connect(c.destination); g.gain.setValueAtTime(.2,c.currentTime); g.gain.exponentialRampToValueAtTime(.001,c.currentTime+1); o.start(); o.stop(c.currentTime+1); }catch(e){}
     });
@@ -500,12 +568,27 @@
   document.addEventListener("click", e=>{
     const btn = e.target.closest(".timer"); if(!btn) return;
     const id = btn.dataset.for;
+    refreshDay();
+    if(!isDue($(id))) return;
     if(timers[id] && timers[id] !== "done"){ delete timers[id]; }
-    else { timers[id] = Date.now() + (+btn.dataset.min)*60000; wakeOn(); if(!tiv) tiv = setInterval(tick, 1000); }
+    else { timers[id] = {at:Date.now()+(+btn.dataset.min)*60000,date:today}; wakeOn(); if(!tiv) tiv = setInterval(tick, 1000); }
     tick();
   });
 
   // ---------- настройка шагов ----------
+  function scheduleEditor(e){
+    const schedule = e.schedule||{mode:"daily"};
+    const days = schedule.days?.length ? schedule.days : [kDate(today).getDay()];
+    const options = [["daily","Каждый день"],["alternate","Через день"],["weekdays","По дням недели"]];
+    const labels = ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
+    return '<div class="step-schedule"><label class="fld">Периодичность<select data-schedule="mode">'
+      +options.map(([value,label])=>'<option value="'+value+'"'+(schedule.mode===value?' selected':'')+'>'+label+'</option>').join('')
+      +'</select></label><label class="fld" data-schedule-panel="alternate"'+(schedule.mode==="alternate"?'':' hidden')
+      +'>Дата начала<input type="date" required data-schedule="start" value="'+esc(schedule.start||today)+'"></label>'
+      +'<fieldset class="schedule-days" data-schedule-panel="weekdays"'+(schedule.mode==="weekdays"?'':' hidden')
+      +'><legend>Дни недели</legend><div>'+C.weekdays.map((day,i)=>'<label><input type="checkbox" data-schedule="day" value="'+day+'"'
+        +(days.includes(day)?' checked':'')+(days.length===1&&days.includes(day)?' disabled':'')+'><span>'+labels[i]+'</span></label>').join('')+'</div></fieldset></div>';
+  }
   function buildEditor(){
     const box = $("ed"); box.innerHTML = "";
     ["am","pm"].forEach(g=>{
@@ -529,6 +612,8 @@
           +'<label class="fld">Подсказки (каждая с новой строки)<textarea rows="3" data-f="notes">'+esc(e.notes.join("\n"))+'</textarea></label>'
           +(wait ? '' : '<label class="fld">Схема на лице<select data-f="zone">'+zsel+'</select></label>'
             +'<label class="fchk"><input type="checkbox" data-f="opt"'+(e.opt?' checked':'')+'>необязательный шаг</label>')
+          +(e.planned?'<p class="note">После покупки включи «видно».</p>':'')
+          +scheduleEditor(e)
           +'<div class="btns">'+(e.custom ? '<button type="button" class="mini danger" data-ed="del">Удалить шаг</button>'
             : '<button type="button" class="mini" data-ed="reset">Вернуть как было</button>')+'</div>'
           +'</div>';
@@ -541,7 +626,15 @@
   }
   function setField(id, f, v){
     const o = ov(id);
-    if(f==="show"){ o.hidden = !v; }
+    if(f==="show"){
+      o.hidden = !v;
+      if(v&&eff(id).planned){
+        o.planned = false;
+        saveCfg();
+        C.reconcileProducts(localStorage,DEF,id);
+        return;
+      }
+    }
     else if(f==="pao" || f==="min"){ const x = parseInt(v,10); if(x>0) o[f] = x; else delete o[f]; }
     else o[f] = v;
     saveCfg();
@@ -554,6 +647,24 @@
     if(f==="name") li.querySelector(".ed-name").textContent = e.target.value;
     if(f==="show") li.classList.toggle("off", !e.target.checked);
     buildLists(); render();
+  });
+  edBox.addEventListener("change", e=>{
+    if(!e.target.dataset.schedule) return;
+    const form = e.target.closest(".step-schedule");
+    const id = form.closest(".ed-item").dataset.id;
+    const mode = form.querySelector('[data-schedule="mode"]').value;
+    const date = form.querySelector('[data-schedule="start"]');
+    const selected = [...form.querySelectorAll('[data-schedule="day"]:checked')];
+    form.querySelectorAll("[data-schedule-panel]").forEach(panel=>{ panel.hidden = panel.dataset.schedulePanel!==mode; });
+    form.querySelectorAll('[data-schedule="day"]').forEach(day=>{ day.disabled = selected.length===1&&day.checked; });
+    const schedule = {mode};
+    if(mode==="alternate"){
+      if(!Number.isFinite(C.dateIndex(date.value))) date.value = eff(id).schedule?.start||today;
+      schedule.start = date.value;
+    }
+    if(mode==="weekdays") schedule.days = selected.map(day=>Number(day.value));
+    setField(id,"schedule",schedule);
+    render();
   });
   edBox.addEventListener("click", e=>{
     const b = e.target.closest("[data-ed]"); if(!b) return;
@@ -585,7 +696,7 @@
     function collect(){ const data={};
       try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k && k.startsWith(PREFIX) && k!==PREFIX+"lastBackup") data[k]=localStorage.getItem(k); } }catch(e){}
       return data; }
-    try{ if(window.YDS) YDS.init({app:"umyvanie",title:"Уход",cid:"02760b58a041462481b0b3fd09c33d7b",redir:"https://sofaleya.github.io/umyvanie/",prefix:PREFIX,exclude:[PREFIX+"lastBackup"],accent:"#ff4fa0",accentText:"#fff"}); }catch(e){}
+    try{ if(window.YDS) YDS.init({app:"umyvanie",title:"Уход",cid:"02760b58a041462481b0b3fd09c33d7b",redir:"https://sofaleya.github.io/umyvanie/",prefix:PREFIX,exclude:[PREFIX+"lastBackup"],upgrade:data=>C.upgradeBackupData(data,DEF),normalize:C.normalizeBackupData,accent:"#ff4fa0",accentText:"#fff"}); }catch(e){}
     try{ if(window.TGBK) TGBK.init({app:"umyvanie",title:"Уход",accent:"var(--accent)",accentText:"var(--bg)",
       file:d=>"uhod-kopiya-"+d+".json",
       data:async()=>{ const data=collect(); if(!Object.keys(data).length)return "";const payload=JSON.stringify({app:"umyvanie",v:2,data,photos:await Skin2.photosExport()});if(payload.length>24*1024*1024)throw Error('Копия больше 24 МБ. Уменьши фотографии.');return payload; }}); }catch(e){}
@@ -600,5 +711,5 @@
   })();
 
   buildLists(); buildEditor(); render();
-  Skin2.init({DEF,eff,order,get cfg(){return cfg},get state(){return state},get today(){return today},get sel(){return sel},select(k){sel=k;calOffset=(new Date(k+"T12:00:00").getFullYear()-new Date().getFullYear())*12+new Date(k+"T12:00:00").getMonth()-new Date().getMonth();render();},saveCfg,buildLists,buildEditor,render,reload(){cfg=loadCfg();state=load(today);buildLists();buildEditor();render()},clearMigrationError(){migrationError=""},migrationError});
+  Skin2.init({DEF,eff,order,isDue,get cfg(){return cfg},get state(){return state},get today(){return today},get sel(){return sel},select(k){sel=k;calOffset=(kDate(k).getFullYear()-kDate(today).getFullYear())*12+kDate(k).getMonth()-kDate(today).getMonth();render();},saveCfg,buildLists,buildEditor,render,reload(){cfg=loadCfg();state=load(today);buildLists();buildEditor();render()},clearMigrationError(){migrationError=""},migrationError});
 })();

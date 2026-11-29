@@ -53,14 +53,16 @@
   function m3obj(x){return !!x&&typeof x==='object'&&!Array.isArray(x)}
   function m3ids(a){return Array.isArray(a)&&a.every(function(x){return m3obj(x)&&x.id!=null})}
   function m3prims(a){return Array.isArray(a)&&a.every(function(x){return x===null||typeof x!=='object'})}
-  function merge3(b,l,r){
+  function merge3(b,l,r,field){
     if(m3eq(l,r))return l;
     if(m3eq(b,l))return r;
     if(m3eq(b,r))return l;
     if(l===undefined)return r;
     if(r===undefined)return l;
+    // Schedules and daily plans must stay whole when both devices edit them.
+    if(field==='schedule'||field&&field.indexOf('skin:plan:')===0)return l;
     if(m3obj(l)&&m3obj(r)){var bo=m3obj(b)?b:{},o={},ks={};
-      Object.keys(r).concat(Object.keys(l)).forEach(function(k){if(ks[k])return;ks[k]=1;var v=merge3(bo[k],l[k],r[k]);if(v!==undefined)o[k]=v});return o}
+      Object.keys(r).concat(Object.keys(l)).forEach(function(k){if(ks[k])return;ks[k]=1;var v=merge3(bo[k],l[k],r[k],k);if(v!==undefined)o[k]=v});return o}
     if(Array.isArray(l)&&Array.isArray(r)&&m3ids(l)&&m3ids(r)&&(l.length||r.length)){
       var bm={},lm={},rm={},order=[],seen={};
       if(m3ids(b))b.forEach(function(x){bm[x.id]=x});
@@ -101,7 +103,8 @@
         if(sameData(r.data)){if(window.Skin2&&r.photos)await Skin2.importPhotos(r.photos);set({mod:mt.modified});baseSet(r.data)}
         else if(empty()){busy=false;return adopt(r,mt.modified)}
         else{ // в Диске новое с другого устройства (или первое подключение): склеиваем с тем, что здесь
-          var mine=collect(),b=m.mod?baseGet():undefined,merged=enc(merge3(b?dec(b):undefined,dec(mine),dec(r.data)));
+          var mine=collect(),b=m.mod?baseGet():undefined,merged=enc(merge3(b?dec(b):undefined,dec(mine),dec(C.upgrade?C.upgrade(r.data):r.data)));
+          if(C.normalize)merged=C.normalize(merged);
           if(m3eq(merged,r.data)){busy=false;return adopt(r,mt.modified)}
           set({mod:mt.modified,chg:Date.now()});baseSet(r.data);
           if(!m3eq(merged,mine)){writeAll(merged);if(window.Skin2&&r.photos)await Skin2.importPhotos(r.photos);busy=false;
@@ -131,7 +134,11 @@
       if(!r||r.app!==C.app||!r.data)throw Error('Неверный формат копии');
       if(!window.Skin2)throw Error('Приложение ещё загружается');
       var done=await Skin2.importBackup(r);
-      if(done){set({mod:mt.modified,sent:Date.now(),chg:Date.now()});baseSet(r.data);st='ok';msg='';}
+      if(done){
+        var now=Date.now(), differs=!sameData(r.data);
+        set({mod:mt.modified,sent:differs?now-1:now,chg:now});baseSet(r.data);st='ok';msg='';
+        if(differs){clearTimeout(timer);timer=setTimeout(sync,1000)}
+      }
       else st='restore';
     }catch(e){st='err';msg=errText(e)}busy=false;paint();
   }
@@ -164,7 +171,7 @@
     document.body.appendChild(d);setTimeout(function(){d.remove()},5000)}
 
   window.YDS={init:function(o){
-    C={app:o.app,cid:o.cid,title:o.title||o.app,prefix:o.prefix,exclude:o.exclude||[],accent:o.accent||'#333',accentText:o.accentText||'#fff',
+    C={app:o.app,cid:o.cid,upgrade:o.upgrade,normalize:o.normalize,title:o.title||o.app,prefix:o.prefix,exclude:o.exclude||[],accent:o.accent||'#333',accentText:o.accentText||'#fff',
       redir:o.redir||(location.origin+location.pathname.replace(/[^/]*$/,''))};
     KEY='yds:'+C.app;
     // ответ Яндекса после входа приходит в адресе (#access_token=…)
