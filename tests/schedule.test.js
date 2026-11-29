@@ -67,9 +67,10 @@ test('backup merge brings in schedules for other steps and preserves conflicts a
 test('merging a default and a manually entered Arencia card keeps one card and its metadata',()=>{
   const automatic={id:C.productId(C.ARENCIA),name:C.ARENCIA,status:'planned',stepIds:[C.VITAMIN_C_ID]};
   const manual={id:'manual',name:C.ARENCIA,status:'planned',notes:'Уже в списке',stepIds:['legacy-vit-c']};
+  const spare={id:'spare',name:C.ARENCIA,status:'spare',stepIds:[]};
   const {data}=C.mergeData({'skin:products':JSON.stringify([automatic])},{
     'skin:cfg':JSON.stringify({custom:[{id:'legacy-vit-c',personalVitaminC:true}]}),
-    'skin:products':JSON.stringify([manual])
+    'skin:products':JSON.stringify([manual,spare])
   });
-  assert.deepEqual(JSON.parse(data['skin:products']),[manual]);
+  assert.deepEqual(JSON.parse(data['skin:products']),[manual,spare]);
 });

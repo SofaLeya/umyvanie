@@ -52,13 +52,15 @@ function coalesceVitaminProduct(products,cfg){
  const matches=products.filter(p=>typeof p?.name==='string'&&keyFor(p.name)===expectedName);
  if(!matches.length)return products;
  // Preserve a manually created card's identity and metadata when a default card also exists.
- const primary=matches.find(p=>p.id!==productId(ARENCIA))||matches[0];
+ const defaultId=productId(ARENCIA);
+ const primary=matches.find(p=>p.id!==defaultId)||matches[0];
+ const duplicate=matches.find(p=>p.id===defaultId&&p!==primary);
  const replacement=vitaminReplacement(cfg);
- const stepIds=[...new Set(matches.flatMap(p=>p.stepIds||[]).map(id=>id===VITAMIN_C_ID&&replacement?replacement:id))];
- if(matches.length===1&&JSON.stringify(stepIds)===JSON.stringify(primary.stepIds))return products;
- const status=primary.status==='planned'&&matches.some(p=>p.status==='using')?'using':primary.status;
- return products.filter(p=>p===primary||!matches.includes(p))
-  .map(p=>p===primary?{...primary,status,stepIds}:p);
+ const ids=[...(primary.stepIds||[]),...(duplicate?.stepIds||[])];
+ const stepIds=[...new Set(ids.map(id=>id===VITAMIN_C_ID&&replacement?replacement:id))];
+ if(!duplicate&&JSON.stringify(stepIds)===JSON.stringify(primary.stepIds))return products;
+ const status=primary.status==='planned'&&duplicate?.status==='using'?'using':primary.status;
+ return products.filter(p=>p!==duplicate).map(p=>p===primary?{...primary,status,stepIds}:p);
 }
 function normalizeBackupData(data){
  const products=parse(data['skin:products'],null);
