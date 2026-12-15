@@ -1,12 +1,115 @@
 /* Pure data rules shared by the browser and tests. Legacy skin:* keys remain in place. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SkinCore=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-const VERSION=4, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
+const VERSION=5, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
 const clone=x=>JSON.parse(JSON.stringify(x));
 function parse(raw,fallback){if(raw==null)return fallback;try{return JSON.parse(raw)}catch{return fallback}}
 function snapshot(store){const out={};for(let i=0;i<store.length;i++){const k=store.key(i);if(k&&k.startsWith(prefix)&&k!=='skin:lastBackup')out[k]=store.getItem(k)}return out}
 function validBackup(j){if(!j||j.app!=='umyvanie'||![1,2].includes(j.v)||!j.data||typeof j.data!=='object'||Array.isArray(j.data))throw Error('Неверный формат копии');const data={};for(const [k,v] of Object.entries(j.data)){if(!k.startsWith(prefix)||typeof v!=='string')throw Error('Недопустимый ключ или значение');if(k==='skin:cfg'||k==='skin:products'||k.startsWith('skin:diary:')||day.test(k)){const p=parse(v,null);if(!p||typeof p!=='object'||(k==='skin:products'?!Array.isArray(p):Array.isArray(p)))throw Error('Повреждённые данные: '+k)}data[k]=v}return data}
-function splitProducts(value){return String(value||'').split(/\s*,\s*/).map(s=>s.replace(/\s+на\s+(лоб|нос|щёки|подбородок|всё лицо|лицо).*/i,'').trim()).filter(Boolean)}
+function stripZone(s){return s.replace(/\s+на\s+(лоб|нос|щёки|подбородок|всё лицо|лицо).*/i,'').trim()}
+function splitProducts(value){
+ /* Keep decimal commas like 0,1% intact; only split product lists. */
+ return String(value||'').replace(/(\d),(\d)/g,'$1\uE000$2').split(/\s*,\s*/)
+  .map(s=>stripZone(s.replace(/\uE000/g,','))).filter(Boolean)
+}
+function legacyCommaSplit(value){
+ return String(value||'').split(/\s*,\s*/).map(stripZone).filter(Boolean)
+}
+function mergeProductRecords(keeper,donor){
+ if(!keeper||!donor||keeper===donor)return false;
+ let changed=false;
+ const stepIds=new Set([...(keeper.stepIds||[]),...(donor.stepIds||[])]);
+ if(stepIds.size!==(keeper.stepIds||[]).length){keeper.stepIds=[...stepIds];changed=true}
+ /* Keep an explicit trackCalendar=false on the keeper card. */
+ if(typeof keeper.trackCalendar!=='boolean'&&donor.trackCalendar===true){keeper.trackCalendar=true;changed=true}
+ for(const field of ['brand','category','opened','pao','remaining','status','shop','notes','expiry','volume','purpose','ingredients','usage','batch','manufactured','shelfMonths']){
+  if((keeper[field]===''||keeper[field]==null)&&donor[field]!==''&&donor[field]!=null){keeper[field]=donor[field];changed=true}
+ }
+ return true;
+}
+function isLegacyDecimalFragment(fullName,fragName){
+ const parts=legacyCommaSplit(fullName);
+ return parts.length>=2&&parts.some(part=>keyFor(part)===keyFor(fragName));
+}
+function repairDecimalSplitProducts(products,steps){
+ if(!Array.isArray(products)||!products.length)return false;
+ const byName=new Map(products.map(p=>[keyFor(p.name),p]));
+ const remove=new Set();
+ let changed=false;
+ function absorb(keeper,frag){
+  if(!keeper||!frag||keeper===frag||remove.has(frag))return;
+  mergeProductRecords(keeper,frag);
+  remove.add(frag);changed=true;
+  byName.delete(keyFor(frag.name));
+ }
+ function keeperFor(fullName,frags){
+  let keeper=byName.get(keyFor(fullName));
+  if(!keeper){
+   keeper=frags.find(p=>p&&!remove.has(p));
+   if(!keeper)return null;
+   if(keyFor(keeper.name)!==keyFor(fullName)){byName.delete(keyFor(keeper.name));keeper.name=fullName;byName.set(keyFor(fullName),keeper);changed=true}
+  }
+  return keeper;
+ }
+ // Repair from step prod/next fields that decimal-split under the old parser.
+ for(const step of steps||[]){
+  for(const field of ['prod','next']){
+   const raw=step[field];
+   if(!raw||!/\d,\d/.test(raw))continue;
+   const correct=splitProducts(raw), broken=legacyCommaSplit(raw);
+   if(broken.length<2||broken.length<=correct.length)continue;
+   for(const fullName of correct){
+    const parts=legacyCommaSplit(fullName);
+    if(parts.length<2)continue;
+    const frags=parts.map(n=>byName.get(keyFor(n))).filter(p=>p&&(p.stepIds||[]).includes(step.id));
+    const keeper=keeperFor(fullName,frags);
+    if(!keeper)continue;
+    // One fragment beside the full name is enough when linked to this step.
+    for(const part of parts){
+     const frag=byName.get(keyFor(part));
+     if(!frag||frag===keeper||remove.has(frag))continue;
+     if((frag.stepIds||[]).includes(step.id))absorb(keeper,frag);
+    }
+   }
+  }
+ }
+ // Repair when a full decimal name already exists beside its old fragments.
+ for(const product of [...products]){
+  if(remove.has(product)||!/\d,\d/.test(product.name||''))continue;
+  const parts=legacyCommaSplit(product.name);
+  if(parts.length<2)continue;
+  for(const part of parts){
+   const frag=byName.get(keyFor(part));
+   if(!frag||frag===product||remove.has(frag))continue;
+   if(!isLegacyDecimalFragment(product.name,frag.name))continue;
+   const shared=(frag.stepIds||[]).some(id=>(product.stepIds||[]).includes(id));
+   // Empty stepIds alone is not enough: keep unrelated manual cards.
+   if(shared)absorb(product,frag);
+  }
+ }
+ // Exact same name + shared step: fragment renamed to full name beside existing card.
+ const byExact=new Map();
+ for(const p of products){
+  if(remove.has(p))continue;
+  const k=keyFor(p.name);
+  const group=byExact.get(k)||[];group.push(p);byExact.set(k,group);
+ }
+ for(const group of byExact.values()){
+  if(group.length<2)continue;
+  const linked=group.filter(p=>(p.stepIds||[]).length&&group.some(o=>o!==p&&(o.stepIds||[]).some(id=>(p.stepIds||[]).includes(id))));
+  if(linked.length<2)continue;
+  const ideal=productId(linked[0].name);
+  const keeper=linked.find(p=>p.id===ideal)||linked[0];
+  for(const p of linked){
+   if(p===keeper||remove.has(p))continue;
+   absorb(keeper,p);
+  }
+ }
+ if(!remove.size)return changed;
+ const kept=products.filter(p=>!remove.has(p));
+ products.length=0;products.push(...kept);
+ return true;
+}
 function keyFor(name){return name.toLocaleLowerCase('ru').replace(/\s+/g,' ').trim()}
 function productId(name){let h=2166136261;for(const c of keyFor(name)){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return 'p'+(h>>>0).toString(36)}
 function category(step){const s=(step.name+' '+(step.zone||'')).toLowerCase();if(/spf/.test(s))return 'SPF';if(/сыворот/.test(s))return 'Сыворотка';if(/умы|мицел|wash/.test(s))return 'Очищение';if(/адапал|дифферин/.test(s))return 'Адапален';if(/глаз|век|eye/.test(s))return 'Для глаз';if(/крем/.test(s))return 'Крем';return 'Другое'}
@@ -65,8 +168,11 @@ function coalesceVitaminProduct(products,cfg){
 function normalizeBackupData(data){
  const products=parse(data['skin:products'],null);
  if(!Array.isArray(products))return data;
- const normalized=coalesceVitaminProduct(products,parse(data['skin:cfg'],{})||{});
- return normalized===products?data:{...data,'skin:products':JSON.stringify(normalized)};
+ const cfg=parse(data['skin:cfg'],{})||{};
+ const copy=clone(products);
+ repairDecimalSplitProducts(copy,configuredSteps([],cfg));
+ const normalized=coalesceVitaminProduct(copy,cfg);
+ return {...data,'skin:products':JSON.stringify(normalized)};
 }
 function configuredSteps(defaults,cfg){
  return stepDefaults(defaults,cfg).map(d=>Object.assign({},d,(cfg.steps||{})[d.id]||{}))
@@ -160,7 +266,17 @@ function syncProducts(products,steps){
 function migrate(store,defaults){
  const old=Number(store.getItem('skin:schemaVersion')||0);
  const products=parse(store.getItem('skin:products'),[]);
- if(old>=VERSION)return {changed:false,products};
+ if(old>=VERSION){
+  if(!Array.isArray(products))return {changed:false,products};
+  const cfg=parse(store.getItem('skin:cfg'),{})||{};
+  const list=products;
+  if(repairDecimalSplitProducts(list,configuredSteps(defaults,cfg))){
+   ensureDefaultTracking(list);
+   store.setItem('skin:products',JSON.stringify(coalesceVitaminProduct(list,cfg)));
+   return {changed:true,products:list};
+  }
+  return {changed:false,products};
+ }
  const cfg=parse(store.getItem('skin:cfg'),null);
  if(store.getItem('skin:cfg')&&(!cfg||typeof cfg!=='object'||Array.isArray(cfg)))throw Error('Повреждённые настройки: миграция остановлена');
  if(!Array.isArray(products))throw Error('Повреждённая косметичка');
@@ -172,6 +288,8 @@ function migrate(store,defaults){
  store.setItem('skin2:safety:migration',JSON.stringify({app:'umyvanie',v:1,data:snapshot(store),saved:new Date().toISOString()}));
  if(cfgChanged)store.setItem('skin:cfg',JSON.stringify(safeCfg));
  ensureDefaultTracking(safeProducts);
+ repairDecimalSplitProducts(safeProducts,steps);
+ ensureDefaultTracking(safeProducts);
  const normalized=coalesceVitaminProduct(safeProducts,safeCfg);
  store.setItem('skin:products',JSON.stringify(normalized));
  store.setItem('skin:schemaVersion',String(VERSION));
@@ -181,7 +299,9 @@ function reconcileProducts(store,defaults,stepId){
  const cfg=parse(store.getItem('skin:cfg'),{})||{},products=parse(store.getItem('skin:products'),[]);
  if(!Array.isArray(products))throw Error('Повреждённая косметичка');
  const steps=configuredSteps(defaults,cfg);
- let changed=syncProducts(products,stepId?steps.filter(step=>step.id===stepId):steps);
+ const scoped=stepId?steps.filter(step=>step.id===stepId):steps;
+ let changed=syncProducts(products,scoped);
+ if(repairDecimalSplitProducts(products,steps))changed=true;
  if(ensureDefaultTracking(products))changed=true;
  if(changed)store.setItem('skin:products',JSON.stringify(products));
  return products;
@@ -226,5 +346,5 @@ function mergeData(local,incoming){const out={...local},conflicts=[];for(const [
  if(day.test(k)||k.startsWith('skin:diary:')){const a=parse(out[k],{}),b=parse(v,{});if(a&&b&&typeof a==='object'&&typeof b==='object'){for(const [f,x] of Object.entries(b)){if(!(f in a))a[f]=x;else if(JSON.stringify(a[f])!==JSON.stringify(x))conflicts.push(k+' / '+f)}out[k]=JSON.stringify(a);continue}}
  conflicts.push(k)}return {data:normalizeBackupData(out),conflicts}}
 function analytics(store,now,range){const dates=[],points=[];let applied=0,done=0,possible=0,careDays=0;for(let i=range-1;i>=0;i--){const d=new Date(now+'T12:00:00');d.setDate(d.getDate()-i);const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const skin=parse(store.getItem('skin:diary:'+k),{}),care=parse(store.getItem('skin:'+k),{});dates.push(k);if(skin&&skin.s)points.push({date:k,score:skin.s,irritation:(skin.t||[]).some(t=>['покраснение','жжение','стянуто'].includes(t))?1:0,peeling:(skin.t||[]).includes('шелушится')?1:0});if(care&&care['pm-adapalene'])applied++;if(care&&Object.keys(care).some(x=>!x.startsWith('_'))){careDays++;for(const group of ['am','pm']){const value=careCompletion(care,group);if(value!==null){possible++;done+=Number(!!value)}}}}return {dates,points,applied,careDays,adapaleneFrequency:careDays?Math.round(applied/careDays*100):null,completion:possible?Math.round(done/possible*100):null}}
-return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,VITAMIN_C_ID,ARENCIA};
+return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,VITAMIN_C_ID,ARENCIA};
 });
