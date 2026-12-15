@@ -1,7 +1,7 @@
 /* Pure data rules shared by the browser and tests. Legacy skin:* keys remain in place. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SkinCore=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-const VERSION=3, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
+const VERSION=4, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
 const clone=x=>JSON.parse(JSON.stringify(x));
 function parse(raw,fallback){if(raw==null)return fallback;try{return JSON.parse(raw)}catch{return fallback}}
 function snapshot(store){const out={};for(let i=0;i<store.length;i++){const k=store.key(i);if(k&&k.startsWith(prefix)&&k!=='skin:lastBackup')out[k]=store.getItem(k)}return out}
@@ -99,6 +99,48 @@ function updateVitaminC(cfg,products,defaults){
  if(Array.isArray(order.am))order.am=order.am.filter(id=>id!==legacy.id&&id!==vitamin.id);
  return true;
 }
+function ensureDefaultTracking(products){
+ let changed=false;
+ for(const p of products){
+  if(typeof p.trackCalendar==='boolean')continue;
+  if((p.stepIds||[]).includes('pm-adapalene')){p.trackCalendar=true;changed=true}
+ }
+ return changed;
+}
+function trackedProducts(products){return (products||[]).filter(p=>p&&p.trackCalendar)}
+function productStepStates(product,care,stepsById,date,ctx){
+ const out=[];
+ for(const id of product.stepIds||[]){
+  const step=stepsById[id];
+  if(!step)continue;
+  const availability=careAvailability(step,date,ctx||{});
+  out.push({id,availability,due:availability==='due',applied:!!care?.[id]});
+ }
+ return out;
+}
+function productDayMark(states){
+ if(states.some(s=>s.applied))return 'on';
+ if(states.some(s=>s.due))return 'plan';
+ return '';
+}
+function productTrackingStats(store,product,stepsById,today,range,ctxForDate){
+ let planned=0,done=0,missed=0,offPlan=0;
+ const span=Math.max(1,range|0);
+ for(let i=span-1;i>=0;i--){
+  const d=new Date(today+'T12:00:00');d.setDate(d.getDate()-i);
+  const date=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  const care=parse(store.getItem('skin:'+date),{})||{};
+  const ctx=typeof ctxForDate==='function'?ctxForDate(date,care):{};
+  const states=productStepStates(product,care,stepsById,date,ctx);
+  for(const s of states){
+   if(s.due){
+    if(date<today){planned++;if(s.applied)done++;else missed++}
+    else if(date===today&&s.applied){planned++;done++}
+   }else if(s.applied&&date<=today)offPlan++;
+  }
+ }
+ return {planned,done,missed,offPlan,adherence:planned?Math.round(done*100/planned):null};
+}
 function syncProducts(products,steps){
  const byName=new Map(products.map(p=>[keyFor(p.name),p]));
  let changed=false;
@@ -129,6 +171,7 @@ function migrate(store,defaults){
  syncProducts(safeProducts,old<2?steps:steps.filter(step=>step.id===VITAMIN_C_ID||step.personalVitaminC));
  store.setItem('skin2:safety:migration',JSON.stringify({app:'umyvanie',v:1,data:snapshot(store),saved:new Date().toISOString()}));
  if(cfgChanged)store.setItem('skin:cfg',JSON.stringify(safeCfg));
+ ensureDefaultTracking(safeProducts);
  const normalized=coalesceVitaminProduct(safeProducts,safeCfg);
  store.setItem('skin:products',JSON.stringify(normalized));
  store.setItem('skin:schemaVersion',String(VERSION));
@@ -138,7 +181,9 @@ function reconcileProducts(store,defaults,stepId){
  const cfg=parse(store.getItem('skin:cfg'),{})||{},products=parse(store.getItem('skin:products'),[]);
  if(!Array.isArray(products))throw Error('Повреждённая косметичка');
  const steps=configuredSteps(defaults,cfg);
- if(syncProducts(products,stepId?steps.filter(step=>step.id===stepId):steps))store.setItem('skin:products',JSON.stringify(products));
+ let changed=syncProducts(products,stepId?steps.filter(step=>step.id===stepId):steps);
+ if(ensureDefaultTracking(products))changed=true;
+ if(changed)store.setItem('skin:products',JSON.stringify(products));
  return products;
 }
 // Upgrade legacy settings before merging so a newer local schema version cannot mask them.
@@ -181,5 +226,5 @@ function mergeData(local,incoming){const out={...local},conflicts=[];for(const [
  if(day.test(k)||k.startsWith('skin:diary:')){const a=parse(out[k],{}),b=parse(v,{});if(a&&b&&typeof a==='object'&&typeof b==='object'){for(const [f,x] of Object.entries(b)){if(!(f in a))a[f]=x;else if(JSON.stringify(a[f])!==JSON.stringify(x))conflicts.push(k+' / '+f)}out[k]=JSON.stringify(a);continue}}
  conflicts.push(k)}return {data:normalizeBackupData(out),conflicts}}
 function analytics(store,now,range){const dates=[],points=[];let applied=0,done=0,possible=0,careDays=0;for(let i=range-1;i>=0;i--){const d=new Date(now+'T12:00:00');d.setDate(d.getDate()-i);const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const skin=parse(store.getItem('skin:diary:'+k),{}),care=parse(store.getItem('skin:'+k),{});dates.push(k);if(skin&&skin.s)points.push({date:k,score:skin.s,irritation:(skin.t||[]).some(t=>['покраснение','жжение','стянуто'].includes(t))?1:0,peeling:(skin.t||[]).includes('шелушится')?1:0});if(care&&care['pm-adapalene'])applied++;if(care&&Object.keys(care).some(x=>!x.startsWith('_'))){careDays++;for(const group of ['am','pm']){const value=careCompletion(care,group);if(value!==null){possible++;done+=Number(!!value)}}}}return {dates,points,applied,careDays,adapaleneFrequency:careDays?Math.round(applied/careDays*100):null,completion:possible?Math.round(done/possible*100):null}}
-return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,VITAMIN_C_ID,ARENCIA};
+return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,VITAMIN_C_ID,ARENCIA};
 });

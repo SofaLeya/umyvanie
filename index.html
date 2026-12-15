@@ -223,7 +223,8 @@ li.waitstep .row{padding-right:16px}
       <h3 id="cal-title"></h3>
       <button type="button" class="cal-nav" id="cal-next" aria-label="Следующий месяц">›</button>
     </div>
-    <div class="tabs" id="cal-tabs"><button type="button" data-m="ad">Адапален</button><button type="button" data-m="skin">Кожа</button><button type="button" data-m="care">Уход</button></div>
+    <div class="tabs" id="cal-tabs"><button type="button" data-m="ad">Средства</button><button type="button" data-m="skin">Кожа</button><button type="button" data-m="care">Уход</button></div>
+    <div id="cal-product-bar" class="cal-product-bar" hidden></div>
     <div class="cal-wd"><span>пн</span><span>вт</span><span>ср</span><span>чт</span><span>пт</span><span>сб</span><span>вс</span></div>
     <div class="days" id="days"></div>
     <p class="note" style="margin:0" id="cal-legend"></p>
@@ -231,7 +232,7 @@ li.waitstep .row{padding-right:16px}
 
     <div class="dpanel">
       <div class="dp-head"><b id="dp-date"></b><button type="button" class="mini" id="dp-today" hidden>К сегодня</button></div>
-      <label class="sw" id="dp-ad-wrap"><input type="checkbox" id="dp-ad"><span>В этот вечер был адапален</span></label>
+      <div id="dp-products" class="dp-products"></div>
       <div class="scores" id="dp-scores"></div>
       <div class="chips" id="dp-tags"></div>
       <textarea class="dnote" id="dp-note" rows="2" placeholder="Заметка: что заметила, новое средство, месячные..."></textarea>

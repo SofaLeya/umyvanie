@@ -141,6 +141,7 @@
   let today = dayKey(Date.now());
   let state = load(today);
   let sel = today, calOffset = 0, calMode = ui("calMode") || "ad";
+  let calProduct = ui("calProduct") || "all";
   let cheeksPrev = false;
   const openIds = new Set(), edOpen = new Set(), asking = new Set();
   function syncDay(){ const k = dayKey(Date.now()); if(k!==today){ if(sel===today) sel=k; today=k; state=load(k); } }
@@ -342,23 +343,45 @@
     if(window.Skin2 && Skin2.ready) Skin2.render();
   }
 
-  // ---------- план адапалена ----------
-  function computePlan(n, rest, start){
-    const plan = new Set();
-    const step = eff("pm-adapalene");
-    let prev = !!state["pm-adapalene"] || C.careAvailability(step,today,{rest})==="due";
-    const course = start ? n : 1;
-    for(let i=1;i<=75;i++){
-      const eodI = course+i <= 21 || !!cfg.eod;
-      const date = addDays(today,i);
-      const ad = C.careAvailability(step,date,{rest:eodI&&prev})==="due";
-      if(ad) plan.add(date);
-      prev = ad;
-    }
-    return plan;
+  // ---------- отслеживание средств ----------
+  function getProducts(){
+    try{ const p = JSON.parse(localStorage.getItem(PREFIX+"products")||"[]"); return Array.isArray(p)?p:[]; }
+    catch(e){ return []; }
+  }
+  function setProducts(list){ save("products", list); }
+  function stepsById(){
+    const map = {};
+    order("am").concat(order("pm")).forEach(id=>{ const e = eff(id); if(e) map[id] = e; });
+    return map;
+  }
+  function careCtx(k, st){
+    const start = getStart();
+    const n = start && k >= start ? daysBetween(start, k) + 1 : 0;
+    const eod = n <= 21 || !!cfg.eod;
+    const rest = eod && n > 0 && !!load(addDays(k,-1))["pm-adapalene"] && !st["pm-adapalene"];
+    const ls = firstDayWith(["pm-lash","am-brow"]) || (state["pm-lash"]||state["am-brow"] ? today : null) || LASH_START;
+    return {rest, lashMaintenance: daysBetween(ls, k) >= 90};
+  }
+  function productStates(product, k, st){
+    return C.productStepStates(product, st, stepsById(), k, careCtx(k, st));
+  }
+  function productApplied(product, st){ return (product.stepIds||[]).some(id => !!st[id]); }
+  function setProductApplied(k, product, val){
+    const st = k===today ? state : load(k);
+    const ctx = careCtx(k, st);
+    const map = stepsById();
+    const states = C.productStepStates(product, st, map, k, ctx);
+    const targets = states.filter(s => s.due);
+    const ids = (targets.length ? targets : states).map(s => s.id);
+    const applyIds = ids.length ? ids : (product.stepIds||[]).filter(id => map[id]);
+    applyIds.forEach(id => {
+      st[id] = !!val;
+      if(id==="pm-adapalene") st["ad-cheeks"] = val && (k!==today || !cfg.cheeks || !cheeksPrev);
+    });
+    if(k===today) state = st; else save(k, st);
   }
 
-  // ---------- выполнение ----------
+  // ---------- календарь ----------
   function dayDone(k){
     const st = k===today ? state : load(k);
     return groups.map(g=>{
@@ -374,9 +397,18 @@
   const SCL = ["плохо","так себе","норм","хорошо","отлично"];
   const TAGS = ["спокойная","шелушится","стянуто","покраснение","жжение","высыпания","жирнится"];
   const IRRT = ["шелушится","стянуто","покраснение","жжение"];
+  const PRODUCT_DOT = ["#c2185b","#7b1fa2","#0288d1","#ef6c00","#2e7d32","#6d4c41","#00838f","#ad1457"];
 
   function renderCal(n, rest, start){
-    const plan = computePlan(n, rest, start);
+    const tracked = C.trackedProducts(getProducts());
+    if(calProduct!=="all" && !tracked.some(p => p.id===calProduct)) calProduct = "all";
+    const bar = $("cal-product-bar");
+    if(calMode==="ad"){
+      bar.hidden = false;
+      bar.innerHTML = '<button type="button" class="cal-chip'+(calProduct==="all"?" on":"")+'" data-product="all">Все средства</button>'
+        + tracked.map((p,i)=>'<button type="button" class="cal-chip'+(calProduct===p.id?" on":"")+'" data-product="'+esc(p.id)+'"><i style="background:'+PRODUCT_DOT[i%PRODUCT_DOT.length]+'"></i>'+esc(p.name)+'</button>').join("");
+    } else { bar.hidden = true; bar.innerHTML = ""; }
+
     const wrap = $("days"); wrap.innerHTML = "";
     const now = careDate(Date.now());
     const vm = new Date(now.getFullYear(), now.getMonth()+calOffset, 1);
@@ -384,7 +416,9 @@
     $("cal-title").textContent = title.charAt(0).toUpperCase()+title.slice(1);
     $("cal-next").disabled = calOffset >= 1;
     document.querySelectorAll("#cal-tabs button").forEach(b => b.classList.toggle("on", b.dataset.m===calMode));
-    $("cal-legend").textContent = calMode==="ad" ? "Закрашено - был адапален, пунктир - по плану. Нажми на день, чтобы поправить или записать, как была кожа."
+    $("cal-legend").textContent = calMode==="ad" ? (calProduct==="all"
+        ? "Точки — отслеживаемые средства: закрашено применено, пунктир по плану. Нажми день, чтобы отметить вручную."
+        : "Закрашено — применено, пунктир — по плану или пропуск. Нажми день, чтобы поправить.")
       : calMode==="skin" ? "Цвет - как была кожа, от красного (плохо) до зелёного (отлично). Оранжевая обводка - было раздражение."
       : "Полный кружок — выполнен весь запланированный уход. Половинка — завершена одна из двух частей ухода.";
     const lead = (vm.getDay()+6)%7, dim = new Date(vm.getFullYear(), vm.getMonth()+1, 0).getDate();
@@ -394,10 +428,26 @@
       const isToday = k===today, isFuture = k>today;
       const st = isToday ? state : (isFuture ? {} : load(k));
       const el = document.createElement("div");
-      let cls = "dot", style = "", tip = d+"";
+      let cls = "dot", style = "", tip = d+"", inner = d+"";
       if(calMode==="ad"){
-        if(st["pm-adapalene"]){ cls += " on"; tip += " · адапален был"; }
-        else if(isFuture ? plan.has(k) : (isToday && C.careAvailability(eff("pm-adapalene"),k,{rest})==="due")){ cls += " plan"; tip += " · по плану адапален"; }
+        if(calProduct==="all"){
+          const marks = tracked.map((p,i)=>{
+            const mark = C.productDayMark(productStates(p, k, st));
+            return mark ? {i, mark, name:p.name} : null;
+          }).filter(Boolean);
+          if(marks.length){
+            cls += " multi";
+            inner = '<span class="day-num">'+d+'</span><span class="day-marks">'
+              + marks.slice(0,4).map(m=>'<i class="'+m.mark+'" style="--mark:'+PRODUCT_DOT[m.i%PRODUCT_DOT.length]+'" title="'+esc(m.name)+'"></i>').join("")
+              + (marks.length>4?'<i class="more">+'+(marks.length-4)+'</i>':'')
+              + '</span>';
+            tip += " · "+marks.map(m=>m.name).join(", ");
+          } else tip += tracked.length ? " · нет отметок" : " · нет отслеживаемых средств";
+        } else {
+          const product = tracked.find(p => p.id===calProduct);
+          const mark = product ? C.productDayMark(productStates(product, k, st)) : "";
+          if(mark){ cls += " "+mark; tip += mark==="on" ? " · применено" : " · по плану"; }
+        }
       } else if(calMode==="skin"){
         const dd = isFuture ? {} : load("diary:"+k);
         if(dd.s){ cls += " sk"; style = "background:"+SC[dd.s-1]; tip += " · кожа: "+SCL[dd.s-1]; }
@@ -409,7 +459,7 @@
         else if(a||p){ cls += " half"; tip += a ? " · только утро" : " · только вечер"; }
       }
       el.className = "day"+(isToday?" today":"")+(isFuture?" future":"")+(k===sel?" sel":"");
-      el.innerHTML = '<span class="'+cls+'"'+(style?' style="'+style+'"':'')+'>'+d+'</span>';
+      el.innerHTML = '<span class="'+cls+'"'+(style?' style="'+style+'"':'')+'>'+inner+'</span>';
       el.title = tip;
       if(!isFuture){
         el.setAttribute("role","button"); el.tabIndex = 0;
@@ -445,6 +495,17 @@
       if(totals.every(Boolean)&&missed[1]-missed[0]>=3) s += " Чаще пропускаешь вечер.";
       else if(totals.every(Boolean)&&missed[0]-missed[1]>=3) s += " Чаще пропускаешь утро.";
     }
+    if(calMode==="ad" && calProduct!=="all"){
+      const product = tracked.find(p => p.id===calProduct);
+      if(product){
+        const days = Math.max(1, daysBetween(mStart, to < mStart ? mStart : to) + 1);
+        const stats = C.productTrackingStats(localStorage, product, stepsById(), today, Math.min(62, daysBetween(mStart, today)+1), (date,care)=>careCtx(date, care));
+        s = "«"+esc(product.name)+"»: план <b>"+stats.planned+"</b>, по плану <b>"+stats.done+"</b>, пропуски <b>"+stats.missed+"</b>, вне плана <b>"+stats.offPlan+"</b>"
+          +(stats.adherence==null?"":", соблюдение <b>"+stats.adherence+"%</b>")+".";
+      }
+    } else if(calMode==="ad" && !tracked.length){
+      s = "Включи «Отслеживать в календаре» у средств в косметичке.";
+    }
     $("stats").innerHTML = s;
   }
   function plural(n,a,b,c){ const m10=n%10, m100=n%100; return m10===1&&m100!==11 ? a : m10>=2&&m10<=4&&(m100<12||m100>14) ? b : c; }
@@ -454,8 +515,18 @@
     const d = load("diary:"+sel), isToday = sel===today;
     $("dp-date").textContent = isToday ? "Как кожа сегодня?" : "Кожа "+fmtD(sel);
     $("dp-today").hidden = isToday;
-    $("dp-ad").checked = !!(isToday ? state : load(sel))["pm-adapalene"];
-    $("dp-ad-wrap").hidden = isToday;
+    const tracked = C.trackedProducts(getProducts());
+    const st = isToday ? state : load(sel);
+    const box = $("dp-products");
+    box.hidden = !tracked.length;
+    box.innerHTML = tracked.map(p=>{
+      const states = productStates(p, sel, st);
+      const on = productApplied(p, st);
+      const due = states.some(s=>s.due);
+      const label = due ? "По плану" : "Вне плана";
+      return '<label class="sw dp-product"><input type="checkbox" data-track-product="'+esc(p.id)+'"'+(on?" checked":"")+'>'
+        +'<span>'+esc(p.name)+' · '+label+'</span></label>';
+    }).join("");
     $("dp-scores").innerHTML = SCL.map((l,i)=>'<button type="button" data-s="'+(i+1)+'"'+(d.s===i+1?' class="on" style="background:'+SC[i]+'"':'')+'><b>'+(i+1)+'</b><span>'+l+'</span></button>').join('');
     $("dp-tags").innerHTML = TAGS.map(t=>'<button type="button" class="chip'+((d.t||[]).includes(t)?' on':'')+'" data-t="'+t+'">'+t+'</button>').join('');
     const ta = $("dp-note"); if(document.activeElement !== ta) ta.value = d.n || "";
@@ -467,10 +538,18 @@
     editDiary(d=>{ const s = new Set(d.t||[]); if(s.has(t)) s.delete(t); else { s.add(t); if(t==="спокойная") IRRT.concat(["высыпания"]).forEach(x=>s.delete(x)); else if(IRRT.includes(t)) s.delete("спокойная"); } d.t = [...s]; }); render(); });
   $("dp-note").addEventListener("input", e=>{ const v = e.target.value; editDiary(d=>{ d.n = v.trim() ? v : ""; }); });
   $("dp-today").addEventListener("click", ()=>{ sel = today; calOffset = 0; render(); });
-  $("dp-ad").addEventListener("change", e=>{ const date = sel; setAd(date, e.target.checked); render(); if(date===today) save(today,state); });
+  $("dp-products").addEventListener("change", e=>{
+    const input = e.target.closest("[data-track-product]");
+    if(!input) return;
+    const product = getProducts().find(p => p.id===input.dataset.trackProduct);
+    if(!product) return;
+    setProductApplied(sel, product, input.checked);
+    if(sel===today) save(today, state);
+    render();
+  });
   function setAd(k, val){
-    if(k===today){ state["pm-adapalene"] = val; state["ad-cheeks"] = val && (!cfg.cheeks || !cheeksPrev); }
-    else { const st = load(k); st["pm-adapalene"] = val; st["ad-cheeks"] = val; save(k, st); }
+    const product = getProducts().find(p => (p.stepIds||[]).includes("pm-adapalene")) || {stepIds:["pm-adapalene"]};
+    setProductApplied(k, product, val);
   }
 
   // ---------- события ----------
@@ -525,6 +604,7 @@
   $("cal-prev").addEventListener("click",()=>{ calOffset--; render(); });
   $("cal-next").addEventListener("click",()=>{ if(calOffset<1){ calOffset++; render(); } });
   $("cal-tabs").addEventListener("click", e=>{ const b = e.target.closest("[data-m]"); if(!b) return; calMode = b.dataset.m; ui("calMode", calMode); render(); });
+  $("cal-product-bar").addEventListener("click", e=>{ const b = e.target.closest("[data-product]"); if(!b) return; calProduct = b.dataset.product; ui("calProduct", calProduct); render(); });
   $("reset").addEventListener("click", async ()=>{
     if(!confirm("Снять все галочки за сегодня? Отметки других дней и записи дневника останутся.")) return;
     await Skin2.safety(); state = {}; save(today,state); render();
@@ -711,5 +791,5 @@
   })();
 
   buildLists(); buildEditor(); render();
-  Skin2.init({DEF,eff,order,isDue,get cfg(){return cfg},get state(){return state},get today(){return today},get sel(){return sel},select(k){sel=k;calOffset=(kDate(k).getFullYear()-kDate(today).getFullYear())*12+kDate(k).getMonth()-kDate(today).getMonth();render();},saveCfg,buildLists,buildEditor,render,reload(){cfg=loadCfg();state=load(today);buildLists();buildEditor();render()},clearMigrationError(){migrationError=""},migrationError});
+  Skin2.init({DEF,eff,order,isDue,careCtx,get cfg(){return cfg},get state(){return state},get today(){return today},get sel(){return sel},select(k){sel=k;calOffset=(kDate(k).getFullYear()-kDate(today).getFullYear())*12+kDate(k).getMonth()-kDate(today).getMonth();render();},saveCfg,buildLists,buildEditor,render,reload(){cfg=loadCfg();state=load(today);buildLists();buildEditor();render()},clearMigrationError(){migrationError=""},migrationError});
 })();
