@@ -174,3 +174,84 @@ test('v5 rebuilds full Differin name from fragments only and backup upgrade repa
   assert.equal(JSON.parse(upgraded['skin:products'])[0].name,'Дифферин крем 0,1%');
   assert.deepEqual(JSON.parse(upgraded['skin:2026-11-01']),{'pm-adapalene':true});
 });
+
+
+test('merge keeps explicit trackCalendar false and repair needs shared steps for a lone fragment',()=>{
+  const keeper={id:'full',name:'Дифферин крем 0,1%',trackCalendar:false,stepIds:['pm-adapalene'],notes:'mine'};
+  const donor={id:'frag',name:'Дифферин крем 0',trackCalendar:true,stepIds:['pm-adapalene'],brand:'Differin'};
+  C.repairDecimalSplitProducts([keeper,donor],[{id:'pm-adapalene',prod:'Дифферин крем 0,1%'}]);
+  // mergeProductRecords via absorb should not flip false→true
+  const products=[
+    {id:'full',name:'Дифферин крем 0,1%',trackCalendar:false,stepIds:['pm-adapalene'],notes:'mine'},
+    {id:'frag',name:'Дифферин крем 0',trackCalendar:true,stepIds:['pm-adapalene'],brand:'Differin'}
+  ];
+  assert.equal(C.repairDecimalSplitProducts(products,[{id:'pm-adapalene',prod:'Дифферин крем 0,1%'}]),true);
+  assert.equal(products.length,1);
+  assert.equal(products[0].id,'full');
+  assert.equal(products[0].trackCalendar,false);
+  assert.equal(products[0].brand,'Differin');
+  assert.equal(products[0].notes,'mine');
+});
+
+test('manual card without step link is kept even if name looks like a fragment',()=>{
+  const products=[
+    {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene']},
+    {id:'manual',name:'Дифферин крем 0',trackCalendar:false,stepIds:[],notes:'своя банка'}
+  ];
+  assert.equal(C.repairDecimalSplitProducts(products,[{id:'pm-adapalene',prod:'Дифферин крем 0,1%'}]),false);
+  assert.equal(products.length,2);
+  assert.equal(products.find(p=>p.id==='manual').notes,'своя банка');
+});
+
+test('single linked fragment beside full name is repaired on v4→v5',()=>{
+  const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'}];
+  const s=store({
+    'skin:schemaVersion':'4',
+    'skin:cfg':JSON.stringify({}),
+    'skin:products':JSON.stringify([
+      {id:'full',name:'Дифферин крем 0,1%',status:'using',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'},
+      {id:'frag',name:'Дифферин крем 0',status:'using',trackCalendar:true,stepIds:['pm-adapalene']}
+    ]),
+    'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
+  });
+  assert.equal(C.migrate(s,defaults).changed,true);
+  const products=JSON.parse(s.getItem('skin:products'));
+  assert.equal(products.filter(p=>/дифферин|1%/i.test(p.name)).length,1);
+  assert.equal(products.find(p=>p.id==='full').name,'Дифферин крем 0,1%');
+  assert.equal(products.find(p=>p.id==='full').opened,'2026-01-01');
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
+});
+
+test('schema 5 migrate heals duplicates reintroduced by backup merge',()=>{
+  const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'}];
+  const local={
+    'skin:schemaVersion':'5',
+    'skin:cfg':JSON.stringify({}),
+    'skin:products':JSON.stringify([
+      {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene']}
+    ]),
+    'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
+  };
+  const incoming=C.upgradeBackupData({
+    'skin:schemaVersion':'4',
+    'skin:cfg':JSON.stringify({}),
+    'skin:products':JSON.stringify([
+      {id:'frag0',name:'Дифферин крем 0',trackCalendar:true,stepIds:['pm-adapalene']},
+      {id:'frag1',name:'1%',trackCalendar:true,stepIds:['pm-adapalene']}
+    ]),
+    'skin:2026-12-02':JSON.stringify({'pm-adapalene':true})
+  },defaults);
+  const merged=C.mergeData(local,incoming);
+  // Simulate ids from an unrestored fragment copy sneaking into merge payload
+  const sneaky={...merged.data,'skin:products':JSON.stringify([
+    ...JSON.parse(merged.data['skin:products']),
+    {id:'frag0',name:'Дифферин крем 0',trackCalendar:true,stepIds:['pm-adapalene']}
+  ])};
+  const s=store(sneaky);
+  assert.equal(C.migrate(s,defaults).changed,true);
+  const names=JSON.parse(s.getItem('skin:products')).map(p=>p.name).filter(n=>/дифферин|1%/i.test(n));
+  assert.deepEqual(names,['Дифферин крем 0,1%']);
+  assert.equal(JSON.parse(s.getItem('skin:products')).find(p=>p.id==='full').id,'full');
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-02')),{'pm-adapalene':true});
+});
