@@ -37,7 +37,7 @@ test('v4 migration enables adapalene tracking once and keeps history keys',()=>{
   assert.equal(after.find(p=>p.id==='p-ad').trackCalendar,true);
   assert.equal(after.find(p=>p.id==='p-serum').trackCalendar,undefined);
   assert.deepEqual(JSON.parse(s.getItem('skin:2026-11-01')),{'pm-adapalene':true});
-  assert.equal(s.getItem('skin:schemaVersion'),'4');
+  assert.equal(s.getItem('skin:schemaVersion'),'5');
   assert.equal(C.migrate(s,defaults).changed,false);
   assert.equal(JSON.parse(s.getItem('skin:products')).find(p=>p.id==='p-ad').trackCalendar,true);
 });
@@ -100,7 +100,77 @@ test('old backup import keeps adapalene days and enables tracking via upgrade',(
   };
   const incoming=C.validBackup(old);
   const upgraded=C.upgradeBackupData(incoming,defaults);
-  assert.equal(upgraded['skin:schemaVersion'],'4');
+  assert.equal(upgraded['skin:schemaVersion'],'5');
   assert.equal(JSON.parse(upgraded['skin:products'])[0].trackCalendar,true);
   assert.deepEqual(JSON.parse(upgraded['skin:2026-10-10']),{'pm-adapalene':true});
+});
+
+
+test('splitProducts keeps decimal commas but still splits product lists',()=>{
+  assert.deepEqual(C.splitProducts('Дифферин крем 0,1%'),['Дифферин крем 0,1%']);
+  assert.deepEqual(C.splitProducts('SaliZink на лоб и нос, Kora на щёки и подбородок'),['SaliZink','Kora']);
+  assert.deepEqual(C.legacyCommaSplit('Дифферин крем 0,1%'),['Дифферин крем 0','1%']);
+});
+
+test('v5 repairs Differin decimal-split duplicates without losing adapalene history or merging other products',()=>{
+  const defaults=[
+    {id:'pm-adapalene',name:'Адапален на всё лицо',prod:'Дифферин крем 0,1%',g:'pm'},
+    {id:'am-wash',name:'Умыться',prod:'SaliZink на лоб и нос, Kora на щёки',g:'am'}
+  ];
+  const buggy=[
+    {id:'p-full',name:'Дифферин крем 0,1%',status:'using',trackCalendar:true,stepIds:['pm-adapalene']},
+    {id:'p-frag0',name:'Дифферин крем 0',status:'using',trackCalendar:true,stepIds:['pm-adapalene']},
+    {id:'p-frag1',name:'1%',status:'using',trackCalendar:true,stepIds:['pm-adapalene']},
+    {id:'p-sali',name:'SaliZink',status:'using',stepIds:['am-wash']},
+    {id:'p-kora',name:'Kora',status:'using',stepIds:['am-wash']}
+  ];
+  const s=store({
+    'skin:schemaVersion':'4',
+    'skin:cfg':JSON.stringify({}),
+    'skin:products':JSON.stringify(buggy),
+    'skin:2026-12-02':JSON.stringify({'pm-adapalene':true}),
+    'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
+  });
+  assert.equal(C.migrate(s,defaults).changed,true);
+  const products=JSON.parse(s.getItem('skin:products'));
+  assert.equal(s.getItem('skin:schemaVersion'),'5');
+  assert.deepEqual(new Set(products.map(p=>p.name)),new Set(['Дифферин крем 0,1%','Kora','SaliZink']));
+  assert.equal(C.trackedProducts(products).length,1);
+  assert.equal(C.trackedProducts(products)[0].name,'Дифферин крем 0,1%');
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-02')),{'pm-adapalene':true});
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
+  assert.equal(C.migrate(s,defaults).changed,false);
+  C.reconcileProducts(s,defaults);
+  assert.deepEqual(new Set(JSON.parse(s.getItem('skin:products')).map(p=>p.name)),new Set(['Дифферин крем 0,1%','Kora','SaliZink']));
+});
+
+test('v5 rebuilds full Differin name from fragments only and backup upgrade repairs too',()=>{
+  const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'}];
+  const s=store({
+    'skin:schemaVersion':'4',
+    'skin:cfg':JSON.stringify({}),
+    'skin:products':JSON.stringify([
+      {id:'p0',name:'Дифферин крем 0',status:'using',trackCalendar:true,stepIds:['pm-adapalene']},
+      {id:'p1',name:'1%',status:'using',trackCalendar:true,stepIds:['pm-adapalene']}
+    ]),
+    'skin:2026-11-01':JSON.stringify({'pm-adapalene':true})
+  });
+  C.migrate(s,defaults);
+  const products=JSON.parse(s.getItem('skin:products'));
+  assert.equal(products.length,1);
+  assert.equal(products[0].name,'Дифферин крем 0,1%');
+  assert.equal(products[0].trackCalendar,true);
+  const upgraded=C.upgradeBackupData({
+    'skin:schemaVersion':'4',
+    'skin:cfg':JSON.stringify({}),
+    'skin:products':JSON.stringify([
+      {id:'a',name:'Дифферин крем 0',stepIds:['pm-adapalene'],trackCalendar:true},
+      {id:'b',name:'1%',stepIds:['pm-adapalene'],trackCalendar:true}
+    ]),
+    'skin:2026-11-01':JSON.stringify({'pm-adapalene':true})
+  },defaults);
+  assert.equal(upgraded['skin:schemaVersion'],'5');
+  assert.equal(JSON.parse(upgraded['skin:products']).length,1);
+  assert.equal(JSON.parse(upgraded['skin:products'])[0].name,'Дифферин крем 0,1%');
+  assert.deepEqual(JSON.parse(upgraded['skin:2026-11-01']),{'pm-adapalene':true});
 });
