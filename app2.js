@@ -120,16 +120,18 @@ const viewer=document.createElement('dialog');viewer.id='photo-viewer';viewer.in
  $('product-list').addEventListener('change',e=>{const b=e.target.closest('[data-action=track]');if(!b)return;const all=getProducts(),p=all.find(x=>x.id===b.dataset.id);if(!p)return;p.trackCalendar=!!b.checked;setProducts(all.map(x=>x.id===p.id?p:x));render();if(app&&app.render)app.render()});
  $('differin-dupes').addEventListener('click',async e=>{
  const b=e.target.closest('[data-differin-merge]');if(!b)return;
- const all=getProducts(),pair=(C.differinDuplicatePairs(all)||[]).find(p=>p.keeper.id===b.dataset.keeper&&p.donor.id===b.dataset.donor);
+ const pair=(C.differinDuplicatePairs(getProducts())||[]).find(p=>p.keeper.id===b.dataset.keeper&&p.donor.id===b.dataset.donor);
  if(!pair)return;
  const conflictNote=pair.conflicts.length?'\nРазличаются: '+pair.conflicts.join(', ')+'. Останутся значения у «'+pair.keeper.name+'».':'';
  if(!confirm('Объединить дубли Дифферина?\nОстанется: «'+pair.keeper.name+'» (id '+pair.keeper.id+').\nВ неё перейдут пустые поля и фото из «'+pair.donor.name+'». История отметок по шагу сохраняется.'+conflictNote))return;
  const donorId=pair.donor.id,keeperId=pair.keeper.id;
- const result=C.mergeDifferinDuplicate(all,keeperId,donorId,app.cfg);
+ const next=JSON.parse(JSON.stringify(getProducts()));
+ const cfg=JSON.parse(JSON.stringify(app.cfg||{}));
+ const result=C.mergeDifferinDuplicate(next,keeperId,donorId,cfg);
  if(!result.ok){alert('Не удалось объединить: '+result.reason);return}
- if(result.cfgChanged)app.saveCfg();
- try{await G.absorb(keeperId,donorId)}catch(err){alert('Данные объединены, но фото донора не перенесены: '+err.message)}
- setProducts(all);renderBag();if(app&&app.render)app.render();
+ try{await G.absorb(keeperId,donorId)}catch(err){alert('Объединение отменено: '+err.message);return}
+ Object.keys(app.cfg).forEach(k=>delete app.cfg[k]);Object.assign(app.cfg,cfg);app.saveCfg();
+ setProducts(next);renderBag();if(app&&app.render)app.render();
 });
 $('product-list').addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b||b.dataset.action==='track')return;const p=getProducts().find(x=>x.id===b.dataset.id);if(!p)return;if(b.dataset.action==='edit')openProduct(p);if(b.dataset.action==='photo')U.cover(p.id).then(blob=>{if(blob)U.view(blob)});if(['archive','restore'].includes(b.dataset.action)){try{if(b.dataset.action==='archive'&&p.status!=='archive'){p.statusBeforeArchive=p.status;p.status='archive'}else if(b.dataset.action==='restore'&&p.status==='archive'){p.status=['using','spare','planned','empty'].includes(p.statusBeforeArchive)?p.statusBeforeArchive:'using';delete p.statusBeforeArchive}else return;setProducts(getProducts().map(x=>x.id===p.id?p:x))}catch(err){alert('Не удалось изменить статус: '+err.message)}}if(b.dataset.action==='delete'&&confirm('Удалить средство «'+p.name+'»?')){setProducts(getProducts().filter(x=>x.id!==p.id));G.deleteAll(p.id)}});
  $('product-duplicate').addEventListener('click',async e=>{const button=e.target.closest('[data-attach]');if(!button)return;const existing=getProducts().find(p=>p.id===button.dataset.attach);if(!existing)return;try{await U.attachTo(existing);editing=existing;const form=$('product-form');for(const field of ['name','brand','volume','category','expiry','pao','manufactured','shelfMonths','opened','batch','remaining','status','shop','notes','purpose','ingredients','usage']){if(existing[field]!==''&&existing[field]!=null)form.elements[field].value=existing[field]}form.querySelectorAll('[name=steps]').forEach(box=>box.checked=existing.stepIds?.includes(box.value)||false);$('product-duplicate').hidden=true;$('product-form-title').textContent='Дополнить средство'}catch(err){alert(err.message)}});

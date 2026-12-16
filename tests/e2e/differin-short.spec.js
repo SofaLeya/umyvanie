@@ -53,6 +53,7 @@ test('reconcile Differin short+full stay until confirmed merge; cancel leaves bo
   });
   expect(merged.products).toEqual([{id:'pdjollg',name:'Дифферин крем 0,1%'}]);
   expect(merged.prod).toBe('Дифферин крем 0,1%');
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:cfg')).differinMerged)).toEqual({[shortId]:'pdjollg'});
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:2026-12-09')))).toEqual({'pm-adapalene':true});
   await expect.poll(()=>page.evaluate(async()=>{
     const keys=await SkinGallery.list('pdjollg');
@@ -160,4 +161,35 @@ test('mock Disk restore+resync does not delete Differin short',async({page})=>{
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).length)).toBe(2);
   await bag(page);
   await expect(page.locator('#differin-dupes [data-differin-merge]')).toBeVisible();
+});
+
+test('photo overflow aborts Differin merge and keeps both cards',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.addInitScript(()=>{
+    if(sessionStorage.getItem('seeded-differin-photos'))return;
+    sessionStorage.setItem('seeded-differin-photos','1');
+    localStorage.setItem('skin:schemaVersion','6');
+    localStorage.setItem('skin:cfg',JSON.stringify({steps:{'pm-adapalene':{prod:'Дифферин крем'}}}));
+    localStorage.setItem('skin:products',JSON.stringify([
+      {id:'full',name:'Дифферин крем 0,1%',brand:'Дифферин',opened:'',pao:0,status:'using',trackCalendar:true,stepIds:['pm-adapalene']},
+      {id:'short',name:'Дифферин крем',brand:'Дифферин',opened:'',pao:0,status:'using',trackCalendar:true,stepIds:['pm-adapalene']}
+    ]));
+  });
+  await page.goto('/');
+  await page.evaluate(async()=>{
+    const png=()=>new Blob([new Uint8Array([137,80,78,71,13,10,26,10])],{type:'image/png'});
+    const max=SkinGallery.MAX;
+    const fullItems=[];
+    for(let i=0;i<max;i++)fullItems.push({blob:png()});
+    await SkinGallery.saveDraft('full',fullItems);
+    await SkinGallery.saveDraft('short',[{blob:png()}]);
+  });
+  await bag(page);
+  await expect(page.locator('#differin-dupes [data-differin-merge]')).toBeVisible();
+  page.on('dialog',d=>d.accept());
+  await page.locator('#differin-dupes [data-differin-merge]').click();
+  await expect.poll(async()=>page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).length)).toBe(2);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:cfg')||'{}').differinMerged||null)).toBe(null);
+  expect(await page.evaluate(async()=>(await SkinGallery.list('short')).length)).toBeGreaterThan(0);
+  expect(await page.evaluate(async()=>(await SkinGallery.list('full')).length)).toBe(5);
 });

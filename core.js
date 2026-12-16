@@ -179,10 +179,10 @@ function normalizeBackupData(data,defaults){
  if(!Array.isArray(products))return data;
  const cfg=parse(data['skin:cfg'],{})||{};
  const copy=clone(products);
- /* Decimal-split always; Differin short only if cfg explicitly already uses the full name. */
+ /* Decimal-split always; Differin short only after confirmed merge marker in cfg. */
  const steps=Array.isArray(defaults)?configuredSteps(defaults,cfg):[];
  repairDecimalSplitProducts(copy,steps);
- absorbDifferinShortWhenCfgUsesFull(copy,cfg);
+ absorbConfirmedDifferinMerges(copy,cfg);
  const normalized=coalesceVitaminProduct(copy,cfg);
  return {...data,'skin:products':JSON.stringify(normalized)};
 }
@@ -284,7 +284,7 @@ function migrate(store,defaults){
   const list=products;
   const steps=configuredSteps(defaults,cfg);
   let repaired=repairDecimalSplitProducts(list,steps);
-  repaired=absorbDifferinShortWhenCfgUsesFull(list,cfg)||repaired;
+  repaired=absorbConfirmedDifferinMerges(list,cfg)||repaired;
   if(repaired){
    ensureDefaultTracking(list);
    store.setItem('skin:products',JSON.stringify(coalesceVitaminProduct(list,cfg)));
@@ -304,7 +304,7 @@ function migrate(store,defaults){
  if(cfgChanged)store.setItem('skin:cfg',JSON.stringify(safeCfg));
  ensureDefaultTracking(safeProducts);
  repairDecimalSplitProducts(safeProducts,steps);
- absorbDifferinShortWhenCfgUsesFull(safeProducts,safeCfg);
+ absorbConfirmedDifferinMerges(safeProducts,safeCfg);
  ensureDefaultTracking(safeProducts);
  const normalized=coalesceVitaminProduct(safeProducts,safeCfg);
  store.setItem('skin:products',JSON.stringify(normalized));
@@ -318,7 +318,7 @@ function reconcileProducts(store,defaults,stepId){
  const scoped=stepId?steps.filter(step=>step.id===stepId):steps;
  let changed=syncProducts(products,scoped);
  if(repairDecimalSplitProducts(products,steps))changed=true;
- if(absorbDifferinShortWhenCfgUsesFull(products,cfg))changed=true;
+ if(absorbConfirmedDifferinMerges(products,cfg))changed=true;
  if(ensureDefaultTracking(products))changed=true;
  if(changed)store.setItem('skin:products',JSON.stringify(products));
  return products;
@@ -406,23 +406,26 @@ function rewriteStepProductName(cfg,fromName,toName){
  if(Array.isArray(cfg.custom))for(const step of cfg.custom)touch(step);
  return changed;
 }
-function absorbDifferinShortWhenCfgUsesFull(products,cfg){
- if(!Array.isArray(products)||!products.length)return false;
- const override=cfg&&cfg.steps&&cfg.steps['pm-adapalene'];
- if(!override)return false;
- const names=splitProducts(override.prod||'').concat(splitProducts(override.next||''));
- const fullName=names.find(n=>/дифферин/i.test(n)&&/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(n).trim()));
- if(!fullName)return false;
- if(names.some(n=>keyFor(n)!==keyFor(fullName)&&isConcentrationShortOf(n,fullName)))return false;
- const full=products.find(p=>keyFor(p.name)===keyFor(fullName)&&(p.stepIds||[]).includes('pm-adapalene'));
- if(!full)return false;
- const drop=products.filter(p=>p!==full&&(p.stepIds||[]).includes('pm-adapalene')&&/дифферин/i.test(p.name||'')&&isConcentrationShortOf(p.name,full.name));
- if(!drop.length)return false;
- for(const d of drop)mergeProductRecords(full,d);
- const remove=new Set(drop);
- const kept=products.filter(p=>!remove.has(p));
- products.length=0;products.push(...kept);
+function recordDifferinMerge(cfg,keeperId,donorId){
+ if(!cfg||typeof cfg!=='object'||!keeperId||!donorId||keeperId===donorId)return false;
+ cfg.differinMerged=Object.assign({},cfg.differinMerged||{},{[donorId]:keeperId});
  return true;
+}
+function absorbConfirmedDifferinMerges(products,cfg){
+ const map=cfg&&cfg.differinMerged;
+ if(!map||typeof map!=='object'||!Array.isArray(products)||!products.length)return false;
+ let changed=false;
+ for(const [donorId,keeperId] of Object.entries(map)){
+  if(!donorId||!keeperId||donorId===keeperId)continue;
+  const donor=products.find(p=>p.id===donorId);
+  if(!donor)continue;
+  const keeper=products.find(p=>p.id===keeperId);
+  if(!keeper)continue; /* Keep donor if keeper is missing. */
+  mergeProductRecords(keeper,donor);
+  products.splice(products.indexOf(donor),1);
+  changed=true;
+ }
+ return changed;
 }
 function mergeDifferinDuplicate(products,keeperId,donorId,cfg){
  if(!Array.isArray(products))return {ok:false,reason:'bad-products'};
@@ -431,13 +434,15 @@ function mergeDifferinDuplicate(products,keeperId,donorId,cfg){
  const pairs=differinDuplicatePairs(products);
  const pair=pairs.find(p=>(p.keeper.id===keeperId&&p.donor.id===donorId)||(p.keeper.id===donorId&&p.donor.id===keeperId));
  if(!pair)return {ok:false,reason:'not-differin-pair'};
- const keep=pair.keeper,drop=pair.donor,dropName=drop.name;
+ const keep=pair.keeper,drop=pair.donor,dropName=drop.name,dropId=drop.id;
  mergeProductRecords(keep,drop);
  const next=products.filter(p=>p!==drop);
  products.length=0;products.push(...next);
- const cfgChanged=cfg?rewriteStepProductName(cfg,dropName,keep.name):false;
- if(cfg)absorbDifferinShortWhenCfgUsesFull(products,cfg);
- return {ok:true,keeper:keep,donorId:drop.id,conflicts:pair.conflicts,cfgChanged};
+ let cfgChanged=false;
+ if(cfg){
+  cfgChanged=rewriteStepProductName(cfg,dropName,keep.name)|recordDifferinMerge(cfg,keep.id,dropId);
+ }
+ return {ok:true,keeper:keep,donorId:dropId,conflicts:pair.conflicts,cfgChanged:!!cfgChanged};
 }
-return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,stripConcentration,isConcentrationShortOf,rewriteStepProductName,absorbDifferinShortWhenCfgUsesFull,differinDuplicatePairs,productFieldConflicts,mergeDifferinDuplicate,VITAMIN_C_ID,ARENCIA};
+return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,stripConcentration,isConcentrationShortOf,rewriteStepProductName,recordDifferinMerge,absorbConfirmedDifferinMerges,differinDuplicatePairs,productFieldConflicts,mergeDifferinDuplicate,VITAMIN_C_ID,ARENCIA};
 });

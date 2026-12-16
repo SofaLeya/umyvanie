@@ -19,10 +19,11 @@ async function absorb(toId,fromId){
  if(!toId||!fromId||toId===fromId)return;
  const toKeys=await list(toId),fromKeys=await list(fromId);
  if(!fromKeys.length){await deleteAll(fromId);return}
+ if(toKeys.length+fromKeys.length>MAX)throw Error('Нельзя объединить: вместе больше '+MAX+' фото. Удали лишние вручную и повтори.');
  const items=[];
  for(const key of toKeys){const blob=await rawGet(key);if(blob)items.push({blob})}
  for(const key of fromKeys){const blob=await rawGet(key);if(blob)items.push({blob})}
- if(items.length>MAX)items.length=MAX;
+ if(items.length>MAX)throw Error('Нельзя объединить: вместе больше '+MAX+' фото. Удали лишние вручную и повтори.');
  await saveDraft(toId,items);
  await deleteAll(fromId);
 }
