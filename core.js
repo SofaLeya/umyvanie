@@ -96,41 +96,37 @@ function repairDecimalSplitProducts(products,steps){
    if(shared)absorb(product,frag);
   }
  }
- // Legacy short name without concentration (Дифферин крем) beside full "%"-name on the same step.
- for(const product of [...products]){
-  if(remove.has(product)||!/\d+(?:[.,]\d+)?\s*%\s*$/u.test(product.name||''))continue;
-  const short=byName.get(keyFor(stripConcentration(product.name)));
-  if(!short||short===product||remove.has(short))continue;
-  if(!isConcentrationShortOf(short.name,product.name))continue;
-  const shared=(short.stepIds||[]).some(id=>(product.stepIds||[]).includes(id));
-  const stepConfirms=(steps||[]).some(step=>{
-   const names=splitProducts(step.prod||'').concat(splitProducts(step.next||''));
-   if(!names.some(n=>keyFor(n)===keyFor(product.name)))return false;
-   return (short.stepIds||[]).includes(step.id);
-  });
-  if(shared||stepConfirms)absorb(product,short);
+ function stepNames(step){return splitProducts(step.prod||'').concat(splitProducts(step.next||''))}
+ function listedStandalone(name){
+  return (steps||[]).some(step=>stepNames(step).some(n=>keyFor(n)===keyFor(name)));
  }
- // Also prefer canonical step prod name when only the short card exists with the step link.
- for(const step of steps||[]){
-  for(const field of ['prod','next']){
-   for(const fullName of splitProducts(step[field]||'')){
-    if(!/\d+(?:[.,]\d+)?\s*%\s*$/u.test(fullName))continue;
-    const shortName=stripConcentration(fullName);
-    if(!shortName||keyFor(shortName)===keyFor(fullName))continue;
-    const short=byName.get(keyFor(shortName));
-    if(!short||remove.has(short)||!(short.stepIds||[]).includes(step.id))continue;
-    let keeper=byName.get(keyFor(fullName));
-    if(!keeper){
-     // Rename the short legacy card to the canonical full name from the step.
-     byName.delete(keyFor(short.name));
-     short.name=fullName;
-     byName.set(keyFor(fullName),short);
-     changed=true;
-     continue;
-    }
-    if(keeper!==short)absorb(keeper,short);
-   }
+ function metadataConflict(a,b){
+  if(a.status&&b.status&&a.status!==b.status)return true;
+  if(typeof a.trackCalendar==='boolean'&&typeof b.trackCalendar==='boolean'&&a.trackCalendar!==b.trackCalendar)return true;
+  for(const field of ['opened','pao','expiry','brand','volume','batch','manufactured','shelfMonths','remaining','shop','notes','purpose','ingredients','usage']){
+   const av=a[field],bv=b[field];
+   if(av!==''&&av!=null&&bv!==''&&bv!=null&&String(av)!==String(bv))return true;
   }
+  return false;
+ }
+ // Unambiguous short legacy name beside exactly one full "%"-card on the same step.
+ for(const short of [...products]){
+  if(remove.has(short)||/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(short.name||'').trim()))continue;
+  if(listedStandalone(short.name))continue;
+  const candidates=products.filter(p=>!remove.has(p)&&p!==short&&isConcentrationShortOf(short.name,p.name));
+  if(candidates.length!==1)continue;
+  const full=candidates[0];
+  const shared=(short.stepIds||[]).filter(id=>(full.stepIds||[]).includes(id));
+  if(!shared.length)continue;
+  const stepOk=shared.some(id=>{
+   const step=(steps||[]).find(s=>s.id===id);
+   if(!step)return false;
+   const names=stepNames(step);
+   return names.some(n=>keyFor(n)===keyFor(full.name))&&!names.some(n=>keyFor(n)===keyFor(short.name));
+  });
+  if((steps||[]).length&&!stepOk)continue;
+  if(metadataConflict(short,full))continue;
+  absorb(full,short);
  }
  // Exact same name + shared step: fragment renamed to full name beside existing card.
  const byExact=new Map();
