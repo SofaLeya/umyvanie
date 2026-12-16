@@ -118,14 +118,17 @@ const viewer=document.createElement('dialog');viewer.id='photo-viewer';viewer.in
  $('analysis-chart').addEventListener('click',e=>{const b=e.target.closest('[data-date]');if(b){app.select(b.dataset.date);switchTab('calendar')}});
  $('product-search').addEventListener('input',e=>{query=e.target.value.toLowerCase();renderBag()});$('product-filter').addEventListener('change',e=>{filter=e.target.value;renderBag()});$('product-add').onclick=()=>openProduct();
  $('product-list').addEventListener('change',e=>{const b=e.target.closest('[data-action=track]');if(!b)return;const all=getProducts(),p=all.find(x=>x.id===b.dataset.id);if(!p)return;p.trackCalendar=!!b.checked;setProducts(all.map(x=>x.id===p.id?p:x));render();if(app&&app.render)app.render()});
- $('differin-dupes').addEventListener('click',e=>{
+ $('differin-dupes').addEventListener('click',async e=>{
  const b=e.target.closest('[data-differin-merge]');if(!b)return;
  const all=getProducts(),pair=(C.differinDuplicatePairs(all)||[]).find(p=>p.keeper.id===b.dataset.keeper&&p.donor.id===b.dataset.donor);
  if(!pair)return;
  const conflictNote=pair.conflicts.length?'\nРазличаются: '+pair.conflicts.join(', ')+'. Останутся значения у «'+pair.keeper.name+'».':'';
- if(!confirm('Объединить дубли Дифферина?\nОстанется: «'+pair.keeper.name+'» (id '+pair.keeper.id+').\nВ неё перейдут пустые поля из «'+pair.donor.name+'». История отметок по шагу сохраняется.'+conflictNote))return;
- const result=C.mergeDifferinDuplicate(all,pair.keeper.id,pair.donor.id);
+ if(!confirm('Объединить дубли Дифферина?\nОстанется: «'+pair.keeper.name+'» (id '+pair.keeper.id+').\nВ неё перейдут пустые поля и фото из «'+pair.donor.name+'». История отметок по шагу сохраняется.'+conflictNote))return;
+ const donorId=pair.donor.id,keeperId=pair.keeper.id;
+ const result=C.mergeDifferinDuplicate(all,keeperId,donorId,app.cfg);
  if(!result.ok){alert('Не удалось объединить: '+result.reason);return}
+ if(result.cfgChanged)app.saveCfg();
+ try{await G.absorb(keeperId,donorId)}catch(err){alert('Данные объединены, но фото донора не перенесены: '+err.message)}
  setProducts(all);renderBag();if(app&&app.render)app.render();
 });
 $('product-list').addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b||b.dataset.action==='track')return;const p=getProducts().find(x=>x.id===b.dataset.id);if(!p)return;if(b.dataset.action==='edit')openProduct(p);if(b.dataset.action==='photo')U.cover(p.id).then(blob=>{if(blob)U.view(blob)});if(['archive','restore'].includes(b.dataset.action)){try{if(b.dataset.action==='archive'&&p.status!=='archive'){p.statusBeforeArchive=p.status;p.status='archive'}else if(b.dataset.action==='restore'&&p.status==='archive'){p.status=['using','spare','planned','empty'].includes(p.statusBeforeArchive)?p.statusBeforeArchive:'using';delete p.statusBeforeArchive}else return;setProducts(getProducts().map(x=>x.id===p.id?p:x))}catch(err){alert('Не удалось изменить статус: '+err.message)}}if(b.dataset.action==='delete'&&confirm('Удалить средство «'+p.name+'»?')){setProducts(getProducts().filter(x=>x.id!==p.id));G.deleteAll(p.id)}});

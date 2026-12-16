@@ -179,9 +179,10 @@ function normalizeBackupData(data,defaults){
  if(!Array.isArray(products))return data;
  const cfg=parse(data['skin:cfg'],{})||{};
  const copy=clone(products);
- /* Decimal-split repair only — never auto-absorb Differin short↔full. */
+ /* Decimal-split always; Differin short only if cfg explicitly already uses the full name. */
  const steps=Array.isArray(defaults)?configuredSteps(defaults,cfg):[];
  repairDecimalSplitProducts(copy,steps);
+ absorbDifferinShortWhenCfgUsesFull(copy,cfg);
  const normalized=coalesceVitaminProduct(copy,cfg);
  return {...data,'skin:products':JSON.stringify(normalized)};
 }
@@ -281,7 +282,10 @@ function migrate(store,defaults){
   if(!Array.isArray(products))return {changed:false,products};
   const cfg=parse(store.getItem('skin:cfg'),{})||{};
   const list=products;
-  if(repairDecimalSplitProducts(list,configuredSteps(defaults,cfg))){
+  const steps=configuredSteps(defaults,cfg);
+  let repaired=repairDecimalSplitProducts(list,steps);
+  repaired=absorbDifferinShortWhenCfgUsesFull(list,cfg)||repaired;
+  if(repaired){
    ensureDefaultTracking(list);
    store.setItem('skin:products',JSON.stringify(coalesceVitaminProduct(list,cfg)));
    return {changed:true,products:list};
@@ -300,6 +304,7 @@ function migrate(store,defaults){
  if(cfgChanged)store.setItem('skin:cfg',JSON.stringify(safeCfg));
  ensureDefaultTracking(safeProducts);
  repairDecimalSplitProducts(safeProducts,steps);
+ absorbDifferinShortWhenCfgUsesFull(safeProducts,safeCfg);
  ensureDefaultTracking(safeProducts);
  const normalized=coalesceVitaminProduct(safeProducts,safeCfg);
  store.setItem('skin:products',JSON.stringify(normalized));
@@ -313,6 +318,7 @@ function reconcileProducts(store,defaults,stepId){
  const scoped=stepId?steps.filter(step=>step.id===stepId):steps;
  let changed=syncProducts(products,scoped);
  if(repairDecimalSplitProducts(products,steps))changed=true;
+ if(absorbDifferinShortWhenCfgUsesFull(products,cfg))changed=true;
  if(ensureDefaultTracking(products))changed=true;
  if(changed)store.setItem('skin:products',JSON.stringify(products));
  return products;
@@ -382,18 +388,56 @@ function differinDuplicatePairs(products){
  }
  return pairs;
 }
-function mergeDifferinDuplicate(products,keeperId,donorId){
+function rewriteStepProductName(cfg,fromName,toName){
+ if(!cfg||typeof cfg!=='object'||!fromName||!toName)return false;
+ const from=keyFor(fromName);let changed=false;
+ function rewrite(raw){
+  const parts=splitProducts(raw);let hit=false;
+  const next=parts.map(n=>{if(keyFor(n)===from){hit=true;return toName}return n});
+  return hit?next.join(', '):null;
+ }
+ function touch(step){
+  if(!step||typeof step!=='object')return;
+  for(const field of ['prod','next']){
+   if(!step[field])continue;const v=rewrite(step[field]);if(v!=null){step[field]=v;changed=true}
+  }
+ }
+ for(const step of Object.values(cfg.steps||{}))touch(step);
+ if(Array.isArray(cfg.custom))for(const step of cfg.custom)touch(step);
+ return changed;
+}
+function absorbDifferinShortWhenCfgUsesFull(products,cfg){
+ if(!Array.isArray(products)||!products.length)return false;
+ const override=cfg&&cfg.steps&&cfg.steps['pm-adapalene'];
+ if(!override)return false;
+ const names=splitProducts(override.prod||'').concat(splitProducts(override.next||''));
+ const fullName=names.find(n=>/дифферин/i.test(n)&&/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(n).trim()));
+ if(!fullName)return false;
+ if(names.some(n=>keyFor(n)!==keyFor(fullName)&&isConcentrationShortOf(n,fullName)))return false;
+ const full=products.find(p=>keyFor(p.name)===keyFor(fullName)&&(p.stepIds||[]).includes('pm-adapalene'));
+ if(!full)return false;
+ const drop=products.filter(p=>p!==full&&(p.stepIds||[]).includes('pm-adapalene')&&/дифферин/i.test(p.name||'')&&isConcentrationShortOf(p.name,full.name));
+ if(!drop.length)return false;
+ for(const d of drop)mergeProductRecords(full,d);
+ const remove=new Set(drop);
+ const kept=products.filter(p=>!remove.has(p));
+ products.length=0;products.push(...kept);
+ return true;
+}
+function mergeDifferinDuplicate(products,keeperId,donorId,cfg){
  if(!Array.isArray(products))return {ok:false,reason:'bad-products'};
  const keeper=products.find(p=>p.id===keeperId),donor=products.find(p=>p.id===donorId);
  if(!keeper||!donor||keeper===donor)return {ok:false,reason:'missing'};
  const pairs=differinDuplicatePairs(products);
  const pair=pairs.find(p=>(p.keeper.id===keeperId&&p.donor.id===donorId)||(p.keeper.id===donorId&&p.donor.id===keeperId));
  if(!pair)return {ok:false,reason:'not-differin-pair'};
- const keep=pair.keeper,drop=pair.donor;
+ const keep=pair.keeper,drop=pair.donor,dropName=drop.name;
  mergeProductRecords(keep,drop);
  const next=products.filter(p=>p!==drop);
  products.length=0;products.push(...next);
- return {ok:true,keeper:keep,conflicts:pair.conflicts};
+ const cfgChanged=cfg?rewriteStepProductName(cfg,dropName,keep.name):false;
+ if(cfg)absorbDifferinShortWhenCfgUsesFull(products,cfg);
+ return {ok:true,keeper:keep,donorId:drop.id,conflicts:pair.conflicts,cfgChanged};
 }
-return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,stripConcentration,isConcentrationShortOf,differinDuplicatePairs,productFieldConflicts,mergeDifferinDuplicate,VITAMIN_C_ID,ARENCIA};
+return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,stripConcentration,isConcentrationShortOf,rewriteStepProductName,absorbDifferinShortWhenCfgUsesFull,differinDuplicatePairs,productFieldConflicts,mergeDifferinDuplicate,VITAMIN_C_ID,ARENCIA};
 });

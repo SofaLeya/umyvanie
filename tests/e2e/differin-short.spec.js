@@ -37,16 +37,50 @@ test('reconcile Differin short+full stay until confirmed merge; cancel leaves bo
   await page.locator('#differin-dupes [data-differin-merge]').click();
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).length)).toBe(2);
 
+  const shortId=await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).find(p=>p.name==='Дифферин крем').id);
+  await page.evaluate(async id=>{
+    const bytes=new Uint8Array([137,80,78,71,13,10,26,10]);
+    await Skin2.photoPut(id,new Blob([bytes],{type:'image/png'}));
+  },shortId);
+
   page.once('dialog',d=>d.accept());
   await page.locator('#differin-dupes [data-differin-merge]').click();
   await expect(page.locator('#differin-dupes')).toBeHidden();
-  const merged=await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).map(p=>({id:p.id,name:p.name})));
-  expect(merged).toEqual([{id:'pdjollg',name:'Дифферин крем 0,1%'}]);
+  const merged=await page.evaluate(()=>{
+    const cfg=JSON.parse(localStorage.getItem('skin:cfg')||'{}');
+    const products=JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
+    return {products:products.map(p=>({id:p.id,name:p.name})),prod:cfg.steps?.['pm-adapalene']?.prod};
+  });
+  expect(merged.products).toEqual([{id:'pdjollg',name:'Дифферин крем 0,1%'}]);
+  expect(merged.prod).toBe('Дифферин крем 0,1%');
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:2026-12-09')))).toEqual({'pm-adapalene':true});
+  await expect.poll(()=>page.evaluate(async()=>{
+    const keys=await SkinGallery.list('pdjollg');
+    return keys.length;
+  })).toBeGreaterThan(0);
+
+  await page.evaluate(()=>{
+    SkinCore.reconcileProducts(localStorage,[
+      {id:'pm-adapalene',name:'Адапален на всё лицо',prod:'Дифферин крем 0,1%',g:'pm'}
+    ]);
+  });
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).map(p=>p.name))).toEqual(['Дифферин крем 0,1%']);
 
   await page.reload();
-  const again=await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).map(p=>p.name));
-  expect(again).toEqual(['Дифферин крем 0,1%']);
+  await page.evaluate(()=>{
+    SkinCore.reconcileProducts(localStorage,[
+      {id:'pm-adapalene',name:'Адапален на всё лицо',prod:'Дифферин крем 0,1%',g:'pm'}
+    ]);
+  });
+  const again=await page.evaluate(()=>({
+    names:JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).map(p=>p.name),
+    prod:JSON.parse(localStorage.getItem('skin:cfg')||'{}').steps?.['pm-adapalene']?.prod,
+    photos:null
+  }));
+  again.photos=await page.evaluate(async()=>(await SkinGallery.list('pdjollg')).length);
+  expect(again.names).toEqual(['Дифферин крем 0,1%']);
+  expect(again.prod).toBe('Дифферин крем 0,1%');
+  expect(again.photos).toBeGreaterThan(0);
 });
 
 test('UI import and reload keep Differin short without confirmation',async({page})=>{
@@ -96,7 +130,8 @@ test('mock Disk restore+resync does not delete Differin short',async({page})=>{
     sessionStorage.setItem('seeded-differin-yd2','1');
     localStorage.setItem('yds:umyvanie',JSON.stringify({tok:'fixture-token',dev:'fixture-device'}));
     localStorage.setItem('skin:schemaVersion','6');
-    localStorage.setItem('skin:cfg',JSON.stringify({steps:{'pm-adapalene':{prod:'Дифферин крем 0,1%'}}}));
+    /* Empty cfg so remote short override is kept until manual merge — no silent absorb. */
+    localStorage.setItem('skin:cfg',JSON.stringify({}));
     localStorage.setItem('skin:products',JSON.stringify([
       {id:'full',name:'Дифферин крем 0,1%',brand:'Дифферин',opened:'',pao:0,status:'using',trackCalendar:true,stepIds:['pm-adapalene']}
     ]));
@@ -123,4 +158,6 @@ test('mock Disk restore+resync does not delete Differin short',async({page})=>{
   await page.locator('[data-yds=now]').click();
   await expect.poll(()=>uploads).toBeGreaterThan(0);
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).length)).toBe(2);
+  await bag(page);
+  await expect(page.locator('#differin-dupes [data-differin-merge]')).toBeVisible();
 });
