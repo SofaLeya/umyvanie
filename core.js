@@ -40,7 +40,7 @@ function isConcentrationShortOf(shortName,fullName){
  if(!/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(fullName).trim()))return false;
  return keyFor(stripConcentration(fullName))===keyFor(shortName);
 }
-function repairDecimalSplitProducts(products,steps){
+function repairDecimalSplitProducts(products,steps,options){
  if(!Array.isArray(products)||!products.length)return false;
  const byName=new Map(products.map(p=>[keyFor(p.name),p]));
  const remove=new Set();
@@ -109,22 +109,29 @@ function repairDecimalSplitProducts(products,steps){
   }
   return false;
  }
- // Unambiguous short legacy name beside exactly one full "%"-card on the same step.
- for(const short of [...products]){
+ const protect=options&&options.protectNames instanceof Set?options.protectNames:null;
+ const allowShortFull=!(options&&options.skipShortFull);
+ function hasOwnIdentity(p){
+  for(const field of ['opened','pao','expiry','brand','volume','batch','manufactured','notes','shop','purpose','ingredients','usage','remaining']){
+   if(p[field]!==''&&p[field]!=null)return true;
+  }
+  return false;
+ }
+ // Only unambiguous Differin legacy ghost beside full 0,1% on pm-adapalene.
+ if(allowShortFull)for(const short of [...products]){
   if(remove.has(short)||/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(short.name||'').trim()))continue;
+  if(protect&&protect.has(keyFor(short.name)))continue;
   if(listedStandalone(short.name))continue;
-  const candidates=products.filter(p=>!remove.has(p)&&p!==short&&isConcentrationShortOf(short.name,p.name));
+  if(hasOwnIdentity(short))continue;
+  if(!(short.stepIds||[]).includes('pm-adapalene')||!/дифферин/i.test(short.name||''))continue;
+  const candidates=products.filter(p=>!remove.has(p)&&p!==short&&(p.stepIds||[]).includes('pm-adapalene')&&/дифферин/i.test(p.name||'')&&isConcentrationShortOf(short.name,p.name));
   if(candidates.length!==1)continue;
   const full=candidates[0];
-  const shared=(short.stepIds||[]).filter(id=>(full.stepIds||[]).includes(id));
-  if(!shared.length)continue;
-  const stepOk=shared.some(id=>{
-   const step=(steps||[]).find(s=>s.id===id);
-   if(!step)return false;
-   const names=stepNames(step);
-   return names.some(n=>keyFor(n)===keyFor(full.name))&&!names.some(n=>keyFor(n)===keyFor(short.name));
-  });
-  if(!stepOk)continue; /* Never short↔full without a confirmed step config. */
+  const step=(steps||[]).find(s=>s.id==='pm-adapalene');
+  if(!step)continue;
+  const names=stepNames(step);
+  const stepOk=names.some(n=>keyFor(n)===keyFor(full.name))&&!names.some(n=>keyFor(n)===keyFor(short.name));
+  if(!stepOk)continue;
   if(metadataConflict(short,full))continue;
   absorb(full,short);
  }
@@ -206,14 +213,14 @@ function coalesceVitaminProduct(products,cfg){
  const status=primary.status==='planned'&&duplicate?.status==='using'?'using':primary.status;
  return products.filter(p=>p!==duplicate).map(p=>p===primary?{...primary,status,stepIds}:p);
 }
-function normalizeBackupData(data,defaults){
+function normalizeBackupData(data,defaults,options){
  const products=parse(data['skin:products'],null);
  if(!Array.isArray(products))return data;
  const cfg=parse(data['skin:cfg'],{})||{};
  const copy=clone(products);
  /* Without defaults, step list is incomplete — leave ambiguous short cards for migrate/reconcile. */
  const steps=Array.isArray(defaults)?configuredSteps(defaults,cfg):[];
- repairDecimalSplitProducts(copy,steps);
+ repairDecimalSplitProducts(copy,steps,options);
  const normalized=coalesceVitaminProduct(copy,cfg);
  return {...data,'skin:products':JSON.stringify(normalized)};
 }
@@ -381,13 +388,35 @@ function mergeConfig(local,incoming,conflicts,path){
  }
  return result;
 }
-function mergeData(local,incoming,defaults){const out={...local},conflicts=[];for(const [k,v] of Object.entries(incoming)){if(!(k in out)){out[k]=v;continue}if(out[k]===v)continue;
+function explicitStepProductNames(cfg,defaults){
+ const names=new Set();
+ const steps=Array.isArray(defaults)?configuredSteps(defaults,cfg||{}):configuredSteps([],cfg||{});
+ /* Even without defaults, surface cfg.steps overrides so short names stay protected across merge. */
+ for(const [id,override] of Object.entries((cfg||{}).steps||{})){
+  if(!steps.some(s=>s.id===id))steps.push(Object.assign({id},override));
+ }
+ for(const step of steps){
+  for(const name of splitProducts(step.prod||'').concat(splitProducts(step.next||'')))names.add(keyFor(name));
+ }
+ return names;
+}
+function mergeData(local,incoming,defaults){
+ const protectNames=new Set([
+  ...explicitStepProductNames(parse(local['skin:cfg'],{})||{},defaults),
+  ...explicitStepProductNames(parse(incoming['skin:cfg'],{})||{},defaults)
+ ]);
+ const out={...local},conflicts=[];
+ for(const [k,v] of Object.entries(incoming)){if(!(k in out)){out[k]=v;continue}if(out[k]===v)continue;
  if(k==='skin:cfg'){
   out[k]=JSON.stringify(mergeConfig(parse(out[k],{}),parse(v,{}),conflicts,k));continue;
  }
  if(k==='skin:products'){const a=parse(out[k],[]),b=parse(v,[]);if(Array.isArray(a)&&Array.isArray(b)){const map=new Map(a.map(p=>[p.id,p]));for(const p of b){if(!map.has(p.id))map.set(p.id,p);else if(JSON.stringify(map.get(p.id))!==JSON.stringify(p))conflicts.push(k+' / '+p.name)}out[k]=JSON.stringify([...map.values()]);continue}}
  if(day.test(k)||k.startsWith('skin:diary:')){const a=parse(out[k],{}),b=parse(v,{});if(a&&b&&typeof a==='object'&&typeof b==='object'){for(const [f,x] of Object.entries(b)){if(!(f in a))a[f]=x;else if(JSON.stringify(a[f])!==JSON.stringify(x))conflicts.push(k+' / '+f)}out[k]=JSON.stringify(a);continue}}
- conflicts.push(k)}return {data:normalizeBackupData(out,defaults),conflicts}}
+ conflicts.push(k)}
+ /* Destructive short↔full only after cfg merge; never for names from either copy or while cfg conflicts. */
+ const cfgConflict=conflicts.some(c=>String(c).startsWith('skin:cfg'));
+ return {data:normalizeBackupData(out,defaults,{protectNames,skipShortFull:cfgConflict}),conflicts}
+}
 function analytics(store,now,range){const dates=[],points=[];let applied=0,done=0,possible=0,careDays=0;for(let i=range-1;i>=0;i--){const d=new Date(now+'T12:00:00');d.setDate(d.getDate()-i);const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const skin=parse(store.getItem('skin:diary:'+k),{}),care=parse(store.getItem('skin:'+k),{});dates.push(k);if(skin&&skin.s)points.push({date:k,score:skin.s,irritation:(skin.t||[]).some(t=>['покраснение','жжение','стянуто'].includes(t))?1:0,peeling:(skin.t||[]).includes('шелушится')?1:0});if(care&&care['pm-adapalene'])applied++;if(care&&Object.keys(care).some(x=>!x.startsWith('_'))){careDays++;for(const group of ['am','pm']){const value=careCompletion(care,group);if(value!==null){possible++;done+=Number(!!value)}}}}return {dates,points,applied,careDays,adapaleneFrequency:careDays?Math.round(applied/careDays*100):null,completion:possible?Math.round(done/possible*100):null}}
 return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,stripConcentration,isConcentrationShortOf,VITAMIN_C_ID,ARENCIA};
 });
