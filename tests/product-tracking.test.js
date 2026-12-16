@@ -570,3 +570,27 @@ test('legacy duplicate id p10h9vhm + status conflict merges; name marker absorbs
   assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),day);
   assert.equal(JSON.parse(s.getItem('skin:cfg')).reminders.am,true);
 });
+
+test('absorb with duplicate id keeps full regardless of order; skips independent name matches',()=>{
+  const id='p10h9vhm';
+  const cfg={differinMergedNames:{'дифферин крем':id}};
+  for(const order of ['short-first','full-first']){
+    const short={id,name:'Дифферин крем',status:'planned',stepIds:['pm-adapalene'],trackCalendar:true};
+    const full={id,name:'Дифферин крем 0,1%',status:'using',opened:'2024-06-01',notes:'meta',stepIds:['pm-adapalene'],trackCalendar:true};
+    const products=order==='short-first'?[short,full]:[full,short];
+    assert.equal(C.absorbConfirmedDifferinMerges(products,cfg),true);
+    assert.equal(products.length,1);
+    assert.equal(products[0].name,'Дифферин крем 0,1%');
+    assert.equal(products[0].status,'using');
+    assert.equal(products[0].notes,'meta');
+  }
+  const keep=[
+    {id,name:'Дифферин крем 0,1%',status:'using',notes:'meta',stepIds:['pm-adapalene'],trackCalendar:true},
+    {id:'p-manual',name:'Дифферин крем',status:'using',notes:'своя банка',stepIds:[],trackCalendar:false},
+    {id:'p-face',name:'Дифферин крем',status:'using',notes:'лицо',stepIds:['pm-face'],trackCalendar:true}
+  ];
+  assert.equal(C.absorbConfirmedDifferinMerges(keep,cfg),false);
+  assert.equal(keep.length,3);
+  assert.equal(keep.find(p=>p.id==='p-manual').notes,'своя банка');
+  assert.equal(keep.find(p=>p.id==='p-face').notes,'лицо');
+});

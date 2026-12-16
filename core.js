@@ -442,9 +442,18 @@ function absorbConfirmedDifferinMerges(products,cfg){
  if(byName&&typeof byName==='object'){
   for(const [nameKey,keeperId] of Object.entries(byName)){
    if(!nameKey||!keeperId)continue;
-   const keeper=products.find(p=>p.id===keeperId);
+   /* Same legacy id may appear twice; prefer the concentrated full card. */
+   const withId=products.filter(p=>p.id===keeperId);
+   const keeper=withId.find(p=>keyFor(p.name)!==nameKey&&/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(p.name||'').trim()))
+    ||withId.find(p=>keyFor(p.name)!==nameKey)
+    ||withId[0];
    if(!keeper)continue;
-   const donors=products.filter(p=>p!==keeper&&keyFor(p.name)===nameKey);
+   /* Name alone is not enough: only Differin short on pm-adapalene of this full. */
+   const donors=products.filter(p=>p!==keeper
+    &&keyFor(p.name)===nameKey
+    &&(p.stepIds||[]).includes('pm-adapalene')
+    &&/дифферин/i.test(p.name||'')
+    &&isConcentrationShortOf(p.name,keeper.name));
    for(const donor of donors){
     mergeProductRecords(keeper,donor);
     products.splice(products.indexOf(donor),1);
