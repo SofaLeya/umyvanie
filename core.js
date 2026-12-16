@@ -377,13 +377,13 @@ function productFieldConflicts(a,b){
 function differinDuplicatePairs(products){
  const list=(products||[]).filter(Boolean),pairs=[],used=new Set();
  for(const short of list){
-  if(used.has(short.id))continue;
+  if(used.has(short))continue;
   if(/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(short.name||'').trim()))continue;
   if(!(short.stepIds||[]).includes('pm-adapalene')||!/дифферин/i.test(short.name||''))continue;
-  const fulls=list.filter(p=>p!==short&&!used.has(p.id)&&(p.stepIds||[]).includes('pm-adapalene')&&/дифферин/i.test(p.name||'')&&isConcentrationShortOf(short.name,p.name));
+  const fulls=list.filter(p=>p!==short&&!used.has(p)&&(p.stepIds||[]).includes('pm-adapalene')&&/дифферин/i.test(p.name||'')&&isConcentrationShortOf(short.name,p.name));
   if(fulls.length!==1)continue;
   const full=fulls[0];
-  used.add(short.id);used.add(full.id);
+  used.add(short);used.add(full);
   pairs.push({short,full,keeper:full,donor:short,conflicts:productFieldConflicts(short,full)});
  }
  return pairs;
@@ -406,41 +406,78 @@ function rewriteStepProductName(cfg,fromName,toName){
  if(Array.isArray(cfg.custom))for(const step of cfg.custom)touch(step);
  return changed;
 }
-function recordDifferinMerge(cfg,keeperId,donorId){
- if(!cfg||typeof cfg!=='object'||!keeperId||!donorId||keeperId===donorId)return false;
- cfg.differinMerged=Object.assign({},cfg.differinMerged||{},{[donorId]:keeperId});
- return true;
+function recordDifferinMerge(cfg,keeperId,donorId,donorName){
+ if(!cfg||typeof cfg!=='object'||!keeperId)return false;
+ let changed=false;
+ if(donorId&&donorId!==keeperId){
+  cfg.differinMerged=Object.assign({},cfg.differinMerged||{},{[donorId]:keeperId});
+  changed=true;
+ }
+ if(donorName){
+  const key=keyFor(donorName);
+  if(!cfg.differinMergedNames||cfg.differinMergedNames[key]!==keeperId){
+   cfg.differinMergedNames=Object.assign({},cfg.differinMergedNames||{},{[key]:keeperId});
+   changed=true;
+  }
+ }
+ return changed;
 }
 function absorbConfirmedDifferinMerges(products,cfg){
- const map=cfg&&cfg.differinMerged;
- if(!map||typeof map!=='object'||!Array.isArray(products)||!products.length)return false;
+ if(!Array.isArray(products)||!products.length||!cfg)return false;
  let changed=false;
- for(const [donorId,keeperId] of Object.entries(map)){
-  if(!donorId||!keeperId||donorId===keeperId)continue;
-  const donor=products.find(p=>p.id===donorId);
-  if(!donor)continue;
-  const keeper=products.find(p=>p.id===keeperId);
-  if(!keeper)continue; /* Keep donor if keeper is missing. */
-  mergeProductRecords(keeper,donor);
-  products.splice(products.indexOf(donor),1);
-  changed=true;
+ const map=cfg.differinMerged;
+ if(map&&typeof map==='object'){
+  for(const [donorId,keeperId] of Object.entries(map)){
+   if(!donorId||!keeperId||donorId===keeperId)continue;
+   const donor=products.find(p=>p.id===donorId);
+   if(!donor)continue;
+   const keeper=products.find(p=>p.id===keeperId);
+   if(!keeper||keeper===donor)continue;
+   mergeProductRecords(keeper,donor);
+   products.splice(products.indexOf(donor),1);
+   changed=true;
+  }
+ }
+ const byName=cfg.differinMergedNames;
+ if(byName&&typeof byName==='object'){
+  for(const [nameKey,keeperId] of Object.entries(byName)){
+   if(!nameKey||!keeperId)continue;
+   /* Same legacy id may appear twice; prefer the concentrated full card. */
+   const withId=products.filter(p=>p.id===keeperId);
+   const keeper=withId.find(p=>keyFor(p.name)!==nameKey&&/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(p.name||'').trim()))
+    ||withId.find(p=>keyFor(p.name)!==nameKey)
+    ||withId[0];
+   if(!keeper)continue;
+   /* Name alone is not enough: only Differin short on pm-adapalene of this full. */
+   const donors=products.filter(p=>p!==keeper
+    &&keyFor(p.name)===nameKey
+    &&(p.stepIds||[]).includes('pm-adapalene')
+    &&/дифферин/i.test(p.name||'')
+    &&isConcentrationShortOf(p.name,keeper.name));
+   for(const donor of donors){
+    mergeProductRecords(keeper,donor);
+    products.splice(products.indexOf(donor),1);
+    changed=true;
+   }
+  }
  }
  return changed;
 }
 function mergeDifferinDuplicate(products,keeperId,donorId,cfg){
  if(!Array.isArray(products))return {ok:false,reason:'bad-products'};
- const keeper=products.find(p=>p.id===keeperId),donor=products.find(p=>p.id===donorId);
- if(!keeper||!donor||keeper===donor)return {ok:false,reason:'missing'};
+ /* Use pair object identity: legacy data may reuse one id for short and renamed full. */
  const pairs=differinDuplicatePairs(products);
  const pair=pairs.find(p=>(p.keeper.id===keeperId&&p.donor.id===donorId)||(p.keeper.id===donorId&&p.donor.id===keeperId));
  if(!pair)return {ok:false,reason:'not-differin-pair'};
- const keep=pair.keeper,drop=pair.donor,dropName=drop.name,dropId=drop.id;
+ const keep=pair.keeper,drop=pair.donor;
+ if(!products.includes(keep)||!products.includes(drop)||keep===drop)return {ok:false,reason:'missing'};
+ const dropName=drop.name,dropId=drop.id;
  mergeProductRecords(keep,drop);
  const next=products.filter(p=>p!==drop);
  products.length=0;products.push(...next);
  let cfgChanged=false;
  if(cfg){
-  cfgChanged=rewriteStepProductName(cfg,dropName,keep.name)|recordDifferinMerge(cfg,keep.id,dropId);
+  cfgChanged=rewriteStepProductName(cfg,dropName,keep.name)|recordDifferinMerge(cfg,keep.id,dropId,dropName);
  }
  return {ok:true,keeper:keep,donorId:dropId,conflicts:pair.conflicts,cfgChanged:!!cfgChanged};
 }

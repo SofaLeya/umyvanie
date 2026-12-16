@@ -193,3 +193,115 @@ test('photo overflow aborts Differin merge and keeps both cards',async({page})=>
   expect(await page.evaluate(async()=>(await SkinGallery.list('short')).length)).toBeGreaterThan(0);
   expect(await page.evaluate(async()=>(await SkinGallery.list('full')).length)).toBe(5);
 });
+
+test('p10h9vhm legacy duplicate: UI merge, calendar, photos, reload, sync',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const id='p10h9vhm';
+  await page.addInitScript(({id})=>{
+    if(sessionStorage.getItem('seeded-differin-dup-id'))return;
+    sessionStorage.setItem('seeded-differin-dup-id','1');
+    localStorage.setItem('skin:schemaVersion','6');
+    localStorage.setItem('skin:cfg',JSON.stringify({steps:{'pm-adapalene':{prod:'Дифферин крем'}},reminders:{am:true}}));
+    /* Anonymized real shape: short before full, shared fragment id, status conflict. */
+    localStorage.setItem('skin:products',JSON.stringify([
+      {id,name:'Дифферин крем',brand:'Дифферин',category:'Адапален',opened:'',pao:0,remaining:'',status:'planned',shop:'',stepIds:['pm-adapalene'],trackCalendar:true},
+      {id,name:'Дифферин крем 0,1%',brand:'Дифферин',category:'Адапален',opened:'2024-06-01',pao:0,remaining:'',status:'using',shop:'',notes:'meta',stepIds:['pm-adapalene'],trackCalendar:true}
+    ]));
+    localStorage.setItem('skin:2026-12-09',JSON.stringify({'pm-adapalene':true,_pm:1}));
+    localStorage.setItem('yds:umyvanie',JSON.stringify({tok:'fixture-token',dev:'fixture-device'}));
+  },{id});
+  let uploads=0;
+  await page.route('https://cloud-api.yandex.net/**',async route=>{
+    const u=route.request().url();
+    if(u.includes('/download?'))return route.fulfill({json:{href:'https://example.test/backup'}});
+    if(u.includes('/upload?')){uploads++;return route.fulfill({json:{href:'https://example.test/upload'}})}
+    return route.fulfill({json:{modified:'2026-12-16T12:00:00Z',name:'data.json'}});
+  });
+  await page.route('https://example.test/backup',async route=>{
+    const snap=await page.evaluate(()=>{
+      const data={};
+      for(let i=0;i<localStorage.length;i++){
+        const k=localStorage.key(i);
+        if(k&&k.startsWith('skin:'))data[k]=localStorage.getItem(k);
+      }
+      return {app:'umyvanie',v:2,data};
+    });
+    return route.fulfill({json:snap});
+  });
+  await page.route('https://example.test/upload',route=>route.fulfill({status:201,body:''}));
+
+  await page.goto('/');
+  await bag(page);
+  await expect(page.locator('#differin-dupes')).toBeVisible();
+  await expect(page.locator('#differin-dupes')).toContainText('Останется «Дифферин крем 0,1%»');
+  await expect(page.locator('#differin-dupes')).toContainText('status');
+  await expect(page.locator('.product-card:has-text("Дифферин")')).toHaveCount(2);
+
+  await page.evaluate(async id=>{
+    const bytes=new Uint8Array([137,80,78,71,13,10,26,10]);
+    await Skin2.photoPut(id,new Blob([bytes],{type:'image/png'}));
+  },id);
+
+  page.once('dialog',d=>d.accept());
+  await page.locator('#differin-dupes [data-differin-merge]').click();
+  await expect(page.locator('#differin-dupes')).toBeHidden();
+  await expect(page.locator('.product-card:has-text("Дифферин крем 0,1%")')).toHaveCount(1);
+  await expect(page.locator('.product-card:has-text("Дифферин")')).toHaveCount(1);
+
+  const after=await page.evaluate(()=>{
+    const products=JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
+    const cfg=JSON.parse(localStorage.getItem('skin:cfg')||'{}');
+    return {
+      products,
+      day:JSON.parse(localStorage.getItem('skin:2026-12-09')),
+      prod:cfg.steps?.['pm-adapalene']?.prod,
+      names:cfg.differinMergedNames,
+      reminders:cfg.reminders
+    };
+  });
+  expect(after.products).toHaveLength(1);
+  expect(after.products[0]).toMatchObject({id,name:'Дифферин крем 0,1%',status:'using',opened:'2024-06-01',notes:'meta'});
+  expect(after.prod).toBe('Дифферин крем 0,1%');
+  expect(after.names).toEqual({'дифферин крем':id});
+  expect(after.day).toEqual({'pm-adapalene':true,_pm:1});
+  expect(after.reminders).toEqual({am:true});
+  await expect.poll(()=>page.evaluate(async id=>(await SkinGallery.list(id)).length,id)).toBeGreaterThan(0);
+
+  await page.getByRole('navigation',{name:'Разделы'}).getByRole('button',{name:'Календарь',exact:true}).click();
+  await page.locator('#cal-tabs [data-m=ad]').click();
+  await expect(page.locator('#cal-product-bar').getByRole('button',{name:'Дифферин крем 0,1%'})).toBeVisible();
+  await expect(page.locator('#cal-product-bar').getByRole('button',{name:'Дифферин крем',exact:true})).toHaveCount(0);
+
+  await page.reload();
+  await bag(page);
+  await expect(page.locator('#differin-dupes')).toBeHidden();
+  await expect(page.locator('.product-card:has-text("Дифферин")')).toHaveCount(1);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).map(p=>p.name))).toEqual(['Дифферин крем 0,1%']);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:2026-12-09')))).toEqual({'pm-adapalene':true,_pm:1});
+  await expect.poll(()=>page.evaluate(async id=>(await SkinGallery.list(id)).length,id)).toBeGreaterThan(0);
+
+  /* Sync: remote short with canonical id must re-absorb via name marker. */
+  const shortId=await page.evaluate(()=>SkinCore.productId('Дифферин крем'));
+  const remote={app:'umyvanie',v:2,data:{
+    'skin:schemaVersion':'6',
+    'skin:cfg':JSON.stringify({steps:{'pm-adapalene':{prod:'Дифферин крем'}}}),
+    'skin:products':JSON.stringify([
+      {id:shortId,name:'Дифферин крем',brand:'Дифферин',status:'planned',trackCalendar:true,stepIds:['pm-adapalene']},
+      {id,name:'Дифферин крем 0,1%',brand:'Дифферин',status:'using',opened:'2024-06-01',notes:'meta',trackCalendar:true,stepIds:['pm-adapalene']}
+    ]),
+    'skin:2026-12-09':JSON.stringify({'pm-adapalene':true,_pm:1})
+  }};
+  await page.unroute('https://example.test/backup');
+  await page.route('https://example.test/backup',route=>route.fulfill({json:remote}));
+  await page.getByRole('navigation',{name:'Разделы'}).getByRole('button',{name:'Ещё'}).click();
+  page.on('dialog',d=>d.accept());
+  await page.locator('[data-yds=restore]').click();
+  await expect(page.locator('.import-dialog')).toBeVisible();
+  await page.locator('[data-choice=merge]').click();
+  await expect.poll(async()=>page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')||'[]').filter(p=>/дифферин/i.test(p.name)).map(p=>p.name))).toEqual(['Дифферин крем 0,1%']);
+  await page.getByRole('navigation',{name:'Разделы'}).getByRole('button',{name:'Ещё'}).click();
+  await page.locator('[data-yds=now]').click();
+  await expect.poll(()=>uploads).toBeGreaterThan(0);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:2026-12-09')))).toEqual({'pm-adapalene':true,_pm:1});
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:cfg')).reminders)).toEqual({am:true});
+});
