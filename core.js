@@ -1,7 +1,7 @@
 /* Pure data rules shared by the browser and tests. Legacy skin:* keys remain in place. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SkinCore=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-const VERSION=5, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
+const VERSION=6, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
 const clone=x=>JSON.parse(JSON.stringify(x));
 function parse(raw,fallback){if(raw==null)return fallback;try{return JSON.parse(raw)}catch{return fallback}}
 function snapshot(store){const out={};for(let i=0;i<store.length;i++){const k=store.key(i);if(k&&k.startsWith(prefix)&&k!=='skin:lastBackup')out[k]=store.getItem(k)}return out}
@@ -30,6 +30,15 @@ function mergeProductRecords(keeper,donor){
 function isLegacyDecimalFragment(fullName,fragName){
  const parts=legacyCommaSplit(fullName);
  return parts.length>=2&&parts.some(part=>keyFor(part)===keyFor(fragName));
+}
+function stripConcentration(name){
+ return String(name||'').replace(/\s+\d+(?:[.,]\d+)?\s*%\s*$/u,'').trim();
+}
+function isConcentrationShortOf(shortName,fullName){
+ if(!shortName||!fullName)return false;
+ if(keyFor(shortName)===keyFor(fullName))return false;
+ if(!/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(fullName).trim()))return false;
+ return keyFor(stripConcentration(fullName))===keyFor(shortName);
 }
 function repairDecimalSplitProducts(products,steps){
  if(!Array.isArray(products)||!products.length)return false;
@@ -85,6 +94,42 @@ function repairDecimalSplitProducts(products,steps){
    const shared=(frag.stepIds||[]).some(id=>(product.stepIds||[]).includes(id));
    // Empty stepIds alone is not enough: keep unrelated manual cards.
    if(shared)absorb(product,frag);
+  }
+ }
+ // Legacy short name without concentration (Дифферин крем) beside full "%"-name on the same step.
+ for(const product of [...products]){
+  if(remove.has(product)||!/\d+(?:[.,]\d+)?\s*%\s*$/u.test(product.name||''))continue;
+  const short=byName.get(keyFor(stripConcentration(product.name)));
+  if(!short||short===product||remove.has(short))continue;
+  if(!isConcentrationShortOf(short.name,product.name))continue;
+  const shared=(short.stepIds||[]).some(id=>(product.stepIds||[]).includes(id));
+  const stepConfirms=(steps||[]).some(step=>{
+   const names=splitProducts(step.prod||'').concat(splitProducts(step.next||''));
+   if(!names.some(n=>keyFor(n)===keyFor(product.name)))return false;
+   return (short.stepIds||[]).includes(step.id);
+  });
+  if(shared||stepConfirms)absorb(product,short);
+ }
+ // Also prefer canonical step prod name when only the short card exists with the step link.
+ for(const step of steps||[]){
+  for(const field of ['prod','next']){
+   for(const fullName of splitProducts(step[field]||'')){
+    if(!/\d+(?:[.,]\d+)?\s*%\s*$/u.test(fullName))continue;
+    const shortName=stripConcentration(fullName);
+    if(!shortName||keyFor(shortName)===keyFor(fullName))continue;
+    const short=byName.get(keyFor(shortName));
+    if(!short||remove.has(short)||!(short.stepIds||[]).includes(step.id))continue;
+    let keeper=byName.get(keyFor(fullName));
+    if(!keeper){
+     // Rename the short legacy card to the canonical full name from the step.
+     byName.delete(keyFor(short.name));
+     short.name=fullName;
+     byName.set(keyFor(fullName),short);
+     changed=true;
+     continue;
+    }
+    if(keeper!==short)absorb(keeper,short);
+   }
   }
  }
  // Exact same name + shared step: fragment renamed to full name beside existing card.
@@ -346,5 +391,5 @@ function mergeData(local,incoming){const out={...local},conflicts=[];for(const [
  if(day.test(k)||k.startsWith('skin:diary:')){const a=parse(out[k],{}),b=parse(v,{});if(a&&b&&typeof a==='object'&&typeof b==='object'){for(const [f,x] of Object.entries(b)){if(!(f in a))a[f]=x;else if(JSON.stringify(a[f])!==JSON.stringify(x))conflicts.push(k+' / '+f)}out[k]=JSON.stringify(a);continue}}
  conflicts.push(k)}return {data:normalizeBackupData(out),conflicts}}
 function analytics(store,now,range){const dates=[],points=[];let applied=0,done=0,possible=0,careDays=0;for(let i=range-1;i>=0;i--){const d=new Date(now+'T12:00:00');d.setDate(d.getDate()-i);const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const skin=parse(store.getItem('skin:diary:'+k),{}),care=parse(store.getItem('skin:'+k),{});dates.push(k);if(skin&&skin.s)points.push({date:k,score:skin.s,irritation:(skin.t||[]).some(t=>['покраснение','жжение','стянуто'].includes(t))?1:0,peeling:(skin.t||[]).includes('шелушится')?1:0});if(care&&care['pm-adapalene'])applied++;if(care&&Object.keys(care).some(x=>!x.startsWith('_'))){careDays++;for(const group of ['am','pm']){const value=careCompletion(care,group);if(value!==null){possible++;done+=Number(!!value)}}}}return {dates,points,applied,careDays,adapaleneFrequency:careDays?Math.round(applied/careDays*100):null,completion:possible?Math.round(done/possible*100):null}}
-return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,VITAMIN_C_ID,ARENCIA};
+return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,stripConcentration,isConcentrationShortOf,VITAMIN_C_ID,ARENCIA};
 });

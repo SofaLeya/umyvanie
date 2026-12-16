@@ -37,7 +37,7 @@ test('v4 migration enables adapalene tracking once and keeps history keys',()=>{
   assert.equal(after.find(p=>p.id==='p-ad').trackCalendar,true);
   assert.equal(after.find(p=>p.id==='p-serum').trackCalendar,undefined);
   assert.deepEqual(JSON.parse(s.getItem('skin:2026-11-01')),{'pm-adapalene':true});
-  assert.equal(s.getItem('skin:schemaVersion'),'5');
+  assert.equal(s.getItem('skin:schemaVersion'),String(C.VERSION));
   assert.equal(C.migrate(s,defaults).changed,false);
   assert.equal(JSON.parse(s.getItem('skin:products')).find(p=>p.id==='p-ad').trackCalendar,true);
 });
@@ -100,7 +100,7 @@ test('old backup import keeps adapalene days and enables tracking via upgrade',(
   };
   const incoming=C.validBackup(old);
   const upgraded=C.upgradeBackupData(incoming,defaults);
-  assert.equal(upgraded['skin:schemaVersion'],'5');
+  assert.equal(upgraded['skin:schemaVersion'],String(C.VERSION));
   assert.equal(JSON.parse(upgraded['skin:products'])[0].trackCalendar,true);
   assert.deepEqual(JSON.parse(upgraded['skin:2026-10-10']),{'pm-adapalene':true});
 });
@@ -133,7 +133,7 @@ test('v5 repairs Differin decimal-split duplicates without losing adapalene hist
   });
   assert.equal(C.migrate(s,defaults).changed,true);
   const products=JSON.parse(s.getItem('skin:products'));
-  assert.equal(s.getItem('skin:schemaVersion'),'5');
+  assert.equal(s.getItem('skin:schemaVersion'),String(C.VERSION));
   assert.deepEqual(new Set(products.map(p=>p.name)),new Set(['Дифферин крем 0,1%','Kora','SaliZink']));
   assert.equal(C.trackedProducts(products).length,1);
   assert.equal(C.trackedProducts(products)[0].name,'Дифферин крем 0,1%');
@@ -169,7 +169,7 @@ test('v5 rebuilds full Differin name from fragments only and backup upgrade repa
     ]),
     'skin:2026-11-01':JSON.stringify({'pm-adapalene':true})
   },defaults);
-  assert.equal(upgraded['skin:schemaVersion'],'5');
+  assert.equal(upgraded['skin:schemaVersion'],String(C.VERSION));
   assert.equal(JSON.parse(upgraded['skin:products']).length,1);
   assert.equal(JSON.parse(upgraded['skin:products'])[0].name,'Дифферин крем 0,1%');
   assert.deepEqual(JSON.parse(upgraded['skin:2026-11-01']),{'pm-adapalene':true});
@@ -254,4 +254,65 @@ test('schema 5 migrate heals duplicates reintroduced by backup merge',()=>{
   assert.equal(JSON.parse(s.getItem('skin:products')).find(p=>p.id==='full').id,'full');
   assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
   assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-02')),{'pm-adapalene':true});
+});
+
+
+test('short legacy Differin крем beside full 0,1% with shared pm-adapalene is repaired',()=>{
+  const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'},{id:'am-wash',name:'Умыться',prod:'SaliZink, Kora',g:'am'}];
+  const products=[
+    {id:'short',name:'Дифферин крем',status:'using',trackCalendar:true,stepIds:['pm-adapalene'],notes:'legacy short'},
+    {id:'full',name:'Дифферин крем 0,1%',status:'using',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'},
+    {id:'sali',name:'SaliZink',status:'using',stepIds:['am-wash']}
+  ];
+  assert.equal(C.isConcentrationShortOf('Дифферин крем','Дифферин крем 0,1%'),true);
+  assert.equal(C.isConcentrationShortOf('Крем','Дифферин крем 0,1%'),false);
+  assert.equal(C.repairDecimalSplitProducts(products,defaults),true);
+  assert.equal(products.length,2);
+  assert.equal(products.find(p=>p.id==='full').name,'Дифферин крем 0,1%');
+  assert.equal(products.find(p=>p.id==='full').notes,'legacy short');
+  assert.equal(products.find(p=>p.id==='full').opened,'2026-01-01');
+  assert.ok(products.find(p=>p.id==='sali'));
+  assert.equal(C.trackedProducts(products).length,1);
+});
+
+test('v5→v6 heals short+full Differin and keeps history; reload stays clean',()=>{
+  const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'}];
+  const s=store({
+    'skin:schemaVersion':'5',
+    'skin:cfg':JSON.stringify({}),
+    'skin:products':JSON.stringify([
+      {id:'short',name:'Дифферин крем',trackCalendar:true,stepIds:['pm-adapalene']},
+      {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene']}
+    ]),
+    'skin:2026-12-01':JSON.stringify({'pm-adapalene':true}),
+    'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
+  });
+  assert.equal(C.migrate(s,defaults).changed,true);
+  assert.equal(s.getItem('skin:schemaVersion'),'6');
+  const products=JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
+  assert.equal(products.length,1);
+  assert.equal(products[0].name,'Дифферин крем 0,1%');
+  assert.equal(products[0].id,'full');
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-01')),{'pm-adapalene':true});
+  assert.equal(C.migrate(s,defaults).changed,false);
+  C.reconcileProducts(s,defaults);
+  assert.equal(JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).length,1);
+});
+
+test('short Differin without shared step is kept; known fragment variants still repair',()=>{
+  const steps=[{id:'pm-adapalene',prod:'Дифферин крем 0,1%'}];
+  const manual=[
+    {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene']},
+    {id:'other',name:'Дифферин крем',trackCalendar:false,stepIds:[],notes:'другая банка'}
+  ];
+  assert.equal(C.repairDecimalSplitProducts(manual,steps),false);
+  assert.equal(manual.length,2);
+  const frags=[
+    {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene']},
+    {id:'a',name:'Дифферин крем 0',trackCalendar:true,stepIds:['pm-adapalene']},
+    {id:'b',name:'1%',trackCalendar:true,stepIds:['pm-adapalene']}
+  ];
+  assert.equal(C.repairDecimalSplitProducts(frags,steps),true);
+  assert.equal(frags.length,1);
+  assert.equal(frags[0].name,'Дифферин крем 0,1%');
 });

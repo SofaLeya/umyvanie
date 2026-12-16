@@ -26,7 +26,7 @@ test('adapalene history migrates and multi-product calendar tracks schedule',asy
   const products=await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:products')));
   expect(products.find(p=>p.id==='p-ad').trackCalendar).toBe(true);
   expect(products.find(p=>p.id==='p-serum').trackCalendar).toBeFalsy();
-  expect(await page.evaluate(()=>localStorage.getItem('skin:schemaVersion'))).toBe('5');
+  expect(await page.evaluate(()=>localStorage.getItem('skin:schemaVersion'))).toBe(String(require('../../core.js').VERSION));
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('skin:2026-12-09')))).toEqual({'pm-adapalene':true});
 
   await tab(page,'Косметичка');
