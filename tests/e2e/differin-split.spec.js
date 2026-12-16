@@ -25,7 +25,7 @@ test('decimal comma Differin fragments repair on load and stay single after relo
       hist:JSON.parse(localStorage.getItem('skin:2026-12-09'))
     };
   });
-  expect(after.schema).toBe('5');
+  expect(after.schema).toBe(String(require('../../core.js').VERSION));
   expect(after.names.filter(n=>/дифферин|1%/i.test(n))).toEqual(['Дифферин крем 0,1%']);
   expect(after.tracked).toEqual(['Дифферин крем 0,1%']);
   expect(after.hist).toEqual({'pm-adapalene':true});

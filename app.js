@@ -776,7 +776,7 @@
     function collect(){ const data={};
       try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k && k.startsWith(PREFIX) && k!==PREFIX+"lastBackup") data[k]=localStorage.getItem(k); } }catch(e){}
       return data; }
-    try{ if(window.YDS) YDS.init({app:"umyvanie",title:"Уход",cid:"02760b58a041462481b0b3fd09c33d7b",redir:"https://sofaleya.github.io/umyvanie/",prefix:PREFIX,exclude:[PREFIX+"lastBackup"],upgrade:data=>C.upgradeBackupData(data,DEF),normalize:C.normalizeBackupData,accent:"#ff4fa0",accentText:"#fff"}); }catch(e){}
+    try{ if(window.YDS) YDS.init({app:"umyvanie",title:"Уход",cid:"02760b58a041462481b0b3fd09c33d7b",redir:"https://sofaleya.github.io/umyvanie/",prefix:PREFIX,exclude:[PREFIX+"lastBackup"],upgrade:data=>C.upgradeBackupData(data,DEF),normalize:data=>C.normalizeBackupData(data,DEF),accent:"#ff4fa0",accentText:"#fff"}); }catch(e){}
     try{ if(window.TGBK) TGBK.init({app:"umyvanie",title:"Уход",accent:"var(--accent)",accentText:"var(--bg)",
       file:d=>"uhod-kopiya-"+d+".json",
       data:async()=>{ const data=collect(); if(!Object.keys(data).length)return "";const payload=JSON.stringify({app:"umyvanie",v:2,data,photos:await Skin2.photosExport()});if(payload.length>24*1024*1024)throw Error('Копия больше 24 МБ. Уменьши фотографии.');return payload; }}); }catch(e){}

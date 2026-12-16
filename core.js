@@ -1,7 +1,7 @@
 /* Pure data rules shared by the browser and tests. Legacy skin:* keys remain in place. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;root.SkinCore=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-const VERSION=5, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
+const VERSION=6, prefix='skin:', day=/^skin:\d{4}-\d{2}-\d{2}$/;
 const clone=x=>JSON.parse(JSON.stringify(x));
 function parse(raw,fallback){if(raw==null)return fallback;try{return JSON.parse(raw)}catch{return fallback}}
 function snapshot(store){const out={};for(let i=0;i<store.length;i++){const k=store.key(i);if(k&&k.startsWith(prefix)&&k!=='skin:lastBackup')out[k]=store.getItem(k)}return out}
@@ -30,6 +30,15 @@ function mergeProductRecords(keeper,donor){
 function isLegacyDecimalFragment(fullName,fragName){
  const parts=legacyCommaSplit(fullName);
  return parts.length>=2&&parts.some(part=>keyFor(part)===keyFor(fragName));
+}
+function stripConcentration(name){
+ return String(name||'').replace(/\s+\d+(?:[.,]\d+)?\s*%\s*$/u,'').trim();
+}
+function isConcentrationShortOf(shortName,fullName){
+ if(!shortName||!fullName)return false;
+ if(keyFor(shortName)===keyFor(fullName))return false;
+ if(!/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(fullName).trim()))return false;
+ return keyFor(stripConcentration(fullName))===keyFor(shortName);
 }
 function repairDecimalSplitProducts(products,steps){
  if(!Array.isArray(products)||!products.length)return false;
@@ -165,12 +174,15 @@ function coalesceVitaminProduct(products,cfg){
  const status=primary.status==='planned'&&duplicate?.status==='using'?'using':primary.status;
  return products.filter(p=>p!==duplicate).map(p=>p===primary?{...primary,status,stepIds}:p);
 }
-function normalizeBackupData(data){
+function normalizeBackupData(data,defaults){
  const products=parse(data['skin:products'],null);
  if(!Array.isArray(products))return data;
  const cfg=parse(data['skin:cfg'],{})||{};
  const copy=clone(products);
- repairDecimalSplitProducts(copy,configuredSteps([],cfg));
+ /* Decimal-split always; Differin short only after confirmed merge marker in cfg. */
+ const steps=Array.isArray(defaults)?configuredSteps(defaults,cfg):[];
+ repairDecimalSplitProducts(copy,steps);
+ absorbConfirmedDifferinMerges(copy,cfg);
  const normalized=coalesceVitaminProduct(copy,cfg);
  return {...data,'skin:products':JSON.stringify(normalized)};
 }
@@ -270,7 +282,10 @@ function migrate(store,defaults){
   if(!Array.isArray(products))return {changed:false,products};
   const cfg=parse(store.getItem('skin:cfg'),{})||{};
   const list=products;
-  if(repairDecimalSplitProducts(list,configuredSteps(defaults,cfg))){
+  const steps=configuredSteps(defaults,cfg);
+  let repaired=repairDecimalSplitProducts(list,steps);
+  repaired=absorbConfirmedDifferinMerges(list,cfg)||repaired;
+  if(repaired){
    ensureDefaultTracking(list);
    store.setItem('skin:products',JSON.stringify(coalesceVitaminProduct(list,cfg)));
    return {changed:true,products:list};
@@ -289,6 +304,7 @@ function migrate(store,defaults){
  if(cfgChanged)store.setItem('skin:cfg',JSON.stringify(safeCfg));
  ensureDefaultTracking(safeProducts);
  repairDecimalSplitProducts(safeProducts,steps);
+ absorbConfirmedDifferinMerges(safeProducts,safeCfg);
  ensureDefaultTracking(safeProducts);
  const normalized=coalesceVitaminProduct(safeProducts,safeCfg);
  store.setItem('skin:products',JSON.stringify(normalized));
@@ -302,6 +318,7 @@ function reconcileProducts(store,defaults,stepId){
  const scoped=stepId?steps.filter(step=>step.id===stepId):steps;
  let changed=syncProducts(products,scoped);
  if(repairDecimalSplitProducts(products,steps))changed=true;
+ if(absorbConfirmedDifferinMerges(products,cfg))changed=true;
  if(ensureDefaultTracking(products))changed=true;
  if(changed)store.setItem('skin:products',JSON.stringify(products));
  return products;
@@ -338,13 +355,94 @@ function mergeConfig(local,incoming,conflicts,path){
  }
  return result;
 }
-function mergeData(local,incoming){const out={...local},conflicts=[];for(const [k,v] of Object.entries(incoming)){if(!(k in out)){out[k]=v;continue}if(out[k]===v)continue;
+function mergeData(local,incoming,defaults){const out={...local},conflicts=[];for(const [k,v] of Object.entries(incoming)){if(!(k in out)){out[k]=v;continue}if(out[k]===v)continue;
  if(k==='skin:cfg'){
   out[k]=JSON.stringify(mergeConfig(parse(out[k],{}),parse(v,{}),conflicts,k));continue;
  }
  if(k==='skin:products'){const a=parse(out[k],[]),b=parse(v,[]);if(Array.isArray(a)&&Array.isArray(b)){const map=new Map(a.map(p=>[p.id,p]));for(const p of b){if(!map.has(p.id))map.set(p.id,p);else if(JSON.stringify(map.get(p.id))!==JSON.stringify(p))conflicts.push(k+' / '+p.name)}out[k]=JSON.stringify([...map.values()]);continue}}
  if(day.test(k)||k.startsWith('skin:diary:')){const a=parse(out[k],{}),b=parse(v,{});if(a&&b&&typeof a==='object'&&typeof b==='object'){for(const [f,x] of Object.entries(b)){if(!(f in a))a[f]=x;else if(JSON.stringify(a[f])!==JSON.stringify(x))conflicts.push(k+' / '+f)}out[k]=JSON.stringify(a);continue}}
- conflicts.push(k)}return {data:normalizeBackupData(out),conflicts}}
+ conflicts.push(k)}return {data:normalizeBackupData(out,defaults),conflicts}}
 function analytics(store,now,range){const dates=[],points=[];let applied=0,done=0,possible=0,careDays=0;for(let i=range-1;i>=0;i--){const d=new Date(now+'T12:00:00');d.setDate(d.getDate()-i);const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const skin=parse(store.getItem('skin:diary:'+k),{}),care=parse(store.getItem('skin:'+k),{});dates.push(k);if(skin&&skin.s)points.push({date:k,score:skin.s,irritation:(skin.t||[]).some(t=>['покраснение','жжение','стянуто'].includes(t))?1:0,peeling:(skin.t||[]).includes('шелушится')?1:0});if(care&&care['pm-adapalene'])applied++;if(care&&Object.keys(care).some(x=>!x.startsWith('_'))){careDays++;for(const group of ['am','pm']){const value=careCompletion(care,group);if(value!==null){possible++;done+=Number(!!value)}}}}return {dates,points,applied,careDays,adapaleneFrequency:careDays?Math.round(applied/careDays*100):null,completion:possible?Math.round(done/possible*100):null}}
-return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,VITAMIN_C_ID,ARENCIA};
+
+function productFieldConflicts(a,b){
+ const fields=[];
+ if(a.status&&b.status&&a.status!==b.status)fields.push('status');
+ if(typeof a.trackCalendar==='boolean'&&typeof b.trackCalendar==='boolean'&&a.trackCalendar!==b.trackCalendar)fields.push('trackCalendar');
+ for(const field of ['opened','pao','expiry','brand','volume','batch','manufactured','shelfMonths','remaining','shop','notes','purpose','ingredients','usage']){
+  const av=a[field],bv=b[field];
+  if(av!==''&&av!=null&&bv!==''&&bv!=null&&String(av)!==String(bv))fields.push(field);
+ }
+ return fields;
+}
+function differinDuplicatePairs(products){
+ const list=(products||[]).filter(Boolean),pairs=[],used=new Set();
+ for(const short of list){
+  if(used.has(short.id))continue;
+  if(/\d+(?:[.,]\d+)?\s*%\s*$/u.test(String(short.name||'').trim()))continue;
+  if(!(short.stepIds||[]).includes('pm-adapalene')||!/дифферин/i.test(short.name||''))continue;
+  const fulls=list.filter(p=>p!==short&&!used.has(p.id)&&(p.stepIds||[]).includes('pm-adapalene')&&/дифферин/i.test(p.name||'')&&isConcentrationShortOf(short.name,p.name));
+  if(fulls.length!==1)continue;
+  const full=fulls[0];
+  used.add(short.id);used.add(full.id);
+  pairs.push({short,full,keeper:full,donor:short,conflicts:productFieldConflicts(short,full)});
+ }
+ return pairs;
+}
+function rewriteStepProductName(cfg,fromName,toName){
+ if(!cfg||typeof cfg!=='object'||!fromName||!toName)return false;
+ const from=keyFor(fromName);let changed=false;
+ function rewrite(raw){
+  const parts=splitProducts(raw);let hit=false;
+  const next=parts.map(n=>{if(keyFor(n)===from){hit=true;return toName}return n});
+  return hit?next.join(', '):null;
+ }
+ function touch(step){
+  if(!step||typeof step!=='object')return;
+  for(const field of ['prod','next']){
+   if(!step[field])continue;const v=rewrite(step[field]);if(v!=null){step[field]=v;changed=true}
+  }
+ }
+ for(const step of Object.values(cfg.steps||{}))touch(step);
+ if(Array.isArray(cfg.custom))for(const step of cfg.custom)touch(step);
+ return changed;
+}
+function recordDifferinMerge(cfg,keeperId,donorId){
+ if(!cfg||typeof cfg!=='object'||!keeperId||!donorId||keeperId===donorId)return false;
+ cfg.differinMerged=Object.assign({},cfg.differinMerged||{},{[donorId]:keeperId});
+ return true;
+}
+function absorbConfirmedDifferinMerges(products,cfg){
+ const map=cfg&&cfg.differinMerged;
+ if(!map||typeof map!=='object'||!Array.isArray(products)||!products.length)return false;
+ let changed=false;
+ for(const [donorId,keeperId] of Object.entries(map)){
+  if(!donorId||!keeperId||donorId===keeperId)continue;
+  const donor=products.find(p=>p.id===donorId);
+  if(!donor)continue;
+  const keeper=products.find(p=>p.id===keeperId);
+  if(!keeper)continue; /* Keep donor if keeper is missing. */
+  mergeProductRecords(keeper,donor);
+  products.splice(products.indexOf(donor),1);
+  changed=true;
+ }
+ return changed;
+}
+function mergeDifferinDuplicate(products,keeperId,donorId,cfg){
+ if(!Array.isArray(products))return {ok:false,reason:'bad-products'};
+ const keeper=products.find(p=>p.id===keeperId),donor=products.find(p=>p.id===donorId);
+ if(!keeper||!donor||keeper===donor)return {ok:false,reason:'missing'};
+ const pairs=differinDuplicatePairs(products);
+ const pair=pairs.find(p=>(p.keeper.id===keeperId&&p.donor.id===donorId)||(p.keeper.id===donorId&&p.donor.id===keeperId));
+ if(!pair)return {ok:false,reason:'not-differin-pair'};
+ const keep=pair.keeper,drop=pair.donor,dropName=drop.name,dropId=drop.id;
+ mergeProductRecords(keep,drop);
+ const next=products.filter(p=>p!==drop);
+ products.length=0;products.push(...next);
+ let cfgChanged=false;
+ if(cfg){
+  cfgChanged=rewriteStepProductName(cfg,dropName,keep.name)|recordDifferinMerge(cfg,keep.id,dropId);
+ }
+ return {ok:true,keeper:keep,donorId:dropId,conflicts:pair.conflicts,cfgChanged:!!cfgChanged};
+}
+return {VERSION,snapshot,validBackup,splitProducts,productId,migrate,reconcileProducts,mergeData,upgradeBackupData,normalizeBackupData,analytics,scheduled,dateIndex,weekdays,careAvailability,careCompletion,stepDefaults,ensureDefaultTracking,trackedProducts,productStepStates,productDayMark,productTrackingStats,repairDecimalSplitProducts,legacyCommaSplit,stripConcentration,isConcentrationShortOf,rewriteStepProductName,recordDifferinMerge,absorbConfirmedDifferinMerges,differinDuplicatePairs,productFieldConflicts,mergeDifferinDuplicate,VITAMIN_C_ID,ARENCIA};
 });
