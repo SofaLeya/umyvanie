@@ -233,6 +233,7 @@ dialog{width:min(94vw,520px);max-height:90vh;overflow:auto;border:1px solid var(
 .product-extra-body{padding-top:10px}
 .product-duplicate{padding:9px;border:1px solid var(--accent);border-radius:10px;background:var(--accent-soft);font-size:.78rem}
 .product-duplicate[hidden]{display:none}
+.differin-dupe{display:grid;gap:6px}.differin-dupe+.differin-dupe{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .ocr-date{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px;border:1px solid var(--line);border-radius:9px;min-width:0}
 .ocr-date>span{grid-column:1/-1;overflow-wrap:anywhere}.ocr-date small{display:block;color:var(--muted)}
 .ocr-date label{min-width:0}.ocr-date select{width:100%;min-width:0}

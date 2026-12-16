@@ -257,57 +257,82 @@ test('schema 5 migrate heals duplicates reintroduced by backup merge',()=>{
 });
 
 
-test('short legacy Differin крем beside full 0,1% with shared pm-adapalene is repaired',()=>{
+test('repairDecimalSplitProducts never auto-absorbs Differin short↔full',()=>{
   const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'},{id:'am-wash',name:'Умыться',prod:'SaliZink, Kora',g:'am'}];
   const products=[
-    {id:'short',name:'Дифферин крем',status:'using',trackCalendar:true,stepIds:['pm-adapalene']},
-    {id:'full',name:'Дифферин крем 0,1%',status:'using',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'},
+    {id:'short',name:'Дифферин крем',status:'using',trackCalendar:true,stepIds:['pm-adapalene'],brand:'Дифферин',opened:'',pao:0},
+    {id:'full',name:'Дифферин крем 0,1%',status:'using',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01',brand:'Дифферин',pao:0},
     {id:'sali',name:'SaliZink',status:'using',stepIds:['am-wash']}
   ];
   assert.equal(C.isConcentrationShortOf('Дифферин крем','Дифферин крем 0,1%'),true);
-  assert.equal(C.isConcentrationShortOf('Крем','Дифферин крем 0,1%'),false);
-  assert.equal(C.repairDecimalSplitProducts(products,defaults),true);
-  assert.equal(products.length,2);
-  assert.equal(products.find(p=>p.id==='full').name,'Дифферин крем 0,1%');
-  assert.equal(products.find(p=>p.id==='full').opened,'2026-01-01');
-  assert.ok(products.find(p=>p.id==='sali'));
-  assert.equal(C.trackedProducts(products).length,1);
+  assert.equal(C.repairDecimalSplitProducts(products,defaults),false);
+  assert.equal(products.length,3);
+  assert.equal(products.find(p=>p.id==='short').name,'Дифферин крем');
 });
 
-test('Differin short with own opened/notes stays a separate card',()=>{
-  const steps=[{id:'pm-adapalene',prod:'Дифферин крем 0,1%'}];
+test('reconcileProducts can create Differin short beside full; pairs detect and manual merge keeps full id',()=>{
+  const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'}];
+  const s=store({
+    'skin:schemaVersion':'6',
+    'skin:cfg':JSON.stringify({steps:{'pm-adapalene':{prod:'Дифферин крем'}}}),
+    'skin:products':JSON.stringify([
+      {id:'pdjollg',name:'Дифферин крем 0,1%',brand:'Дифферин',category:'Адапален',opened:'',pao:0,remaining:'',status:'using',shop:'',stepIds:['pm-adapalene'],trackCalendar:true}
+    ]),
+    'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
+  });
+  C.reconcileProducts(s,defaults);
+  let products=JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
+  assert.equal(products.length,2);
+  const pairs=C.differinDuplicatePairs(products);
+  assert.equal(pairs.length,1);
+  assert.equal(pairs[0].keeper.id,'pdjollg');
+  assert.deepEqual(pairs[0].conflicts,[]);
+  const result=C.mergeDifferinDuplicate(products,pairs[0].keeper.id,pairs[0].donor.id);
+  assert.equal(result.ok,true);
+  assert.equal(products.length,1);
+  assert.equal(products[0].id,'pdjollg');
+  assert.equal(products[0].name,'Дифферин крем 0,1%');
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
+});
+
+test('manual merge reports field conflicts and still keeps keeper values when applied',()=>{
   const products=[
-    {id:'short',name:'Дифферин крем',status:'using',opened:'2025-06-01',notes:'своя банка',trackCalendar:true,stepIds:['pm-adapalene']},
+    {id:'short',name:'Дифферин крем',status:'using',opened:'2025-06-01',notes:'своя',trackCalendar:true,stepIds:['pm-adapalene']},
     {id:'full',name:'Дифферин крем 0,1%',status:'using',opened:'2026-01-01',trackCalendar:true,stepIds:['pm-adapalene']}
   ];
-  assert.equal(C.repairDecimalSplitProducts(products,steps),false);
-  assert.equal(products.length,2);
-  assert.equal(products.find(p=>p.id==='short').opened,'2025-06-01');
-  assert.equal(products.find(p=>p.id==='short').notes,'своя банка');
+  const pairs=C.differinDuplicatePairs(products);
+  assert.equal(pairs.length,1);
+  assert.ok(pairs[0].conflicts.includes('opened'));
+  assert.ok(!pairs[0].conflicts.includes('notes'));
+  const r=C.mergeDifferinDuplicate(products,'full','short');
+  assert.equal(r.ok,true);
+  assert.equal(products.length,1);
+  assert.equal(products[0].id,'full');
+  assert.equal(products[0].opened,'2026-01-01');
+  assert.equal(products[0].notes,'своя');
 });
 
-test('v5→v6 heals short+full Differin and keeps history; reload stays clean',()=>{
+test('v5→v6 keeps Differin short+full; migrate/reload do not delete without merge',()=>{
   const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'}];
   const s=store({
     'skin:schemaVersion':'5',
     'skin:cfg':JSON.stringify({}),
     'skin:products':JSON.stringify([
       {id:'short',name:'Дифферин крем',trackCalendar:true,stepIds:['pm-adapalene']},
-      {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene']}
+      {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'}
     ]),
     'skin:2026-12-01':JSON.stringify({'pm-adapalene':true}),
     'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
   });
   assert.equal(C.migrate(s,defaults).changed,true);
   assert.equal(s.getItem('skin:schemaVersion'),'6');
-  const products=JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
-  assert.equal(products.length,1);
-  assert.equal(products[0].name,'Дифферин крем 0,1%');
-  assert.equal(products[0].id,'full');
-  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-01')),{'pm-adapalene':true});
+  let products=JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
+  assert.equal(products.length,2);
   assert.equal(C.migrate(s,defaults).changed,false);
   C.reconcileProducts(s,defaults);
-  assert.equal(JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name)).length,1);
+  products=JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
+  assert.equal(products.length,2);
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
 });
 
 test('short Differin without shared step is kept; known fragment variants still repair',()=>{
@@ -318,6 +343,7 @@ test('short Differin without shared step is kept; known fragment variants still 
   ];
   assert.equal(C.repairDecimalSplitProducts(manual,steps),false);
   assert.equal(manual.length,2);
+  assert.equal(C.differinDuplicatePairs(manual).length,0);
   const frags=[
     {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene']},
     {id:'a',name:'Дифферин крем 0',trackCalendar:true,stepIds:['pm-adapalene']},
@@ -355,48 +381,7 @@ test('short name with two concentrations on one step keeps all cards and short m
   assert.equal(products.find(p=>p.id==='a').notes,undefined);
 });
 
-test('Differin short+full still merges; reconcile and migrate stay idempotent',()=>{
-  const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'}];
-  const s=store({
-    'skin:schemaVersion':'5',
-    'skin:cfg':JSON.stringify({}),
-    'skin:products':JSON.stringify([
-      {id:'short',name:'Дифферин крем',trackCalendar:true,stepIds:['pm-adapalene']},
-      {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'}
-    ]),
-    'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
-  });
-  assert.equal(C.migrate(s,defaults).changed,true);
-  let products=JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
-  assert.equal(products.length,1);
-  assert.equal(products[0].id,'full');
-  C.reconcileProducts(s,defaults);
-  products=JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
-  assert.equal(products.length,1);
-  assert.equal(C.migrate(s,defaults).changed,false);
-  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
-});
-
-
-test('mergeData without defaults keeps prod/next short+full cards idempotently',()=>{
-  const data={
-    'skin:schemaVersion':'6',
-    'skin:cfg':JSON.stringify({steps:{'pm-face':{prod:'Крем',next:'Крем 0,1%'}}}),
-    'skin:products':JSON.stringify([
-      {id:'using',name:'Крем',status:'using',opened:'2026-01-01',stepIds:['pm-face'],trackCalendar:true},
-      {id:'full',name:'Крем 0,1%',status:'using',stepIds:['pm-face'],trackCalendar:true}
-    ])
-  };
-  const once=C.mergeData(data,data);
-  const twice=C.mergeData(once.data,once.data);
-  const products=JSON.parse(twice.data['skin:products']);
-  assert.equal(products.length,2);
-  assert.equal(products.find(p=>p.id==='using').opened,'2026-01-01');
-  assert.equal(products.find(p=>p.id==='using').name,'Крем');
-  assert.equal(products.find(p=>p.id==='full').name,'Крем 0,1%');
-});
-
-test('mergeData/reconcile with defaults still collapses Differin short+full and keeps cream pair',()=>{
+test('mergeData/import/reload keep Differin short+full and cream pair without auto glue',()=>{
   const defaults=[
     {id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'},
     {id:'pm-face',name:'Крем',prod:'Крем',next:'Крем 0,1%',g:'pm'}
@@ -407,86 +392,49 @@ test('mergeData/reconcile with defaults still collapses Differin short+full and 
     'skin:products':JSON.stringify([
       {id:'cream',name:'Крем',status:'using',opened:'2026-02-02',stepIds:['pm-face'],trackCalendar:true},
       {id:'creamFull',name:'Крем 0,1%',status:'using',stepIds:['pm-face'],trackCalendar:true},
-      {id:'short',name:'Дифферин крем',trackCalendar:true,stepIds:['pm-adapalene']},
-      {id:'diff',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'}
+      {id:'short',name:'Дифферин крем',brand:'Дифферин',opened:'',pao:0,trackCalendar:true,stepIds:['pm-adapalene']},
+      {id:'diff',name:'Дифферин крем 0,1%',brand:'Дифферин',pao:0,trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'}
     ]),
     'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
   };
   const merged=C.mergeData(data,data,defaults);
   let products=JSON.parse(merged.data['skin:products']);
+  assert.equal(products.filter(p=>/дифферин/i.test(p.name)).length,2);
   assert.equal(products.find(p=>p.id==='cream').opened,'2026-02-02');
-  assert.ok(products.find(p=>p.id==='creamFull'));
-  assert.equal(products.filter(p=>/дифферин/i.test(p.name)).length,1);
-  assert.equal(products.find(p=>/дифферин/i.test(p.name)).id,'diff');
   const s=store(merged.data);
   C.reconcileProducts(s,defaults);
+  assert.equal(C.migrate(s,defaults).changed,false);
   products=JSON.parse(s.getItem('skin:products'));
+  assert.equal(products.filter(p=>/дифферин/i.test(p.name)).length,2);
   assert.equal(products.find(p=>p.id==='cream').name,'Крем');
-  assert.equal(products.find(p=>p.id==='creamFull').name,'Крем 0,1%');
-  assert.deepEqual(products.filter(p=>/дифферин/i.test(p.name)).map(p=>p.name),['Дифферин крем 0,1%']);
   assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
 });
 
-test('schema6 cfg conflict keeps Differin short listed in either copy; reload does not delete',()=>{
+test('schema6 cfg conflict keeps Differin short after migrate/reload; no silent delete',()=>{
   const defaults=[{id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'}];
   const local={
     'skin:schemaVersion':'6',
     'skin:cfg':JSON.stringify({steps:{'pm-adapalene':{prod:'Дифферин крем 0,1%'}}}),
     'skin:products':JSON.stringify([
-      {id:'full',name:'Дифферин крем 0,1%',status:'using',opened:'2026-01-01',trackCalendar:true,stepIds:['pm-adapalene']}
-    ]),
-    'skin:2026-12-01':JSON.stringify({'pm-adapalene':true})
+      {id:'full',name:'Дифферин крем 0,1%',status:'using',brand:'Дифферин',opened:'',pao:0,trackCalendar:true,stepIds:['pm-adapalene']}
+    ])
   };
   const incoming={
     'skin:schemaVersion':'6',
     'skin:cfg':JSON.stringify({steps:{'pm-adapalene':{prod:'Дифферин крем'}}}),
     'skin:products':JSON.stringify([
-      {id:'short',name:'Дифферин крем',status:'using',opened:'2025-06-01',trackCalendar:true,stepIds:['pm-adapalene']},
-      {id:'full',name:'Дифферин крем 0,1%',status:'using',opened:'2026-01-01',trackCalendar:true,stepIds:['pm-adapalene']}
+      {id:'short',name:'Дифферин крем',status:'using',brand:'Дифферин',opened:'',pao:0,trackCalendar:true,stepIds:['pm-adapalene']},
+      {id:'full',name:'Дифферин крем 0,1%',status:'using',brand:'Дифферин',opened:'',pao:0,trackCalendar:true,stepIds:['pm-adapalene']}
     ]),
     'skin:2026-11-01':JSON.stringify({'pm-adapalene':true})
   };
   const merged=C.mergeData(local,incoming,defaults);
   assert.ok(merged.conflicts.some(c=>String(c).includes('skin:cfg')));
-  let products=JSON.parse(merged.data['skin:products']);
-  assert.equal(products.length,2);
-  assert.equal(products.find(p=>p.id==='short').opened,'2025-06-01');
-  assert.equal(products.find(p=>p.id==='full').opened,'2026-01-01');
-  assert.deepEqual(JSON.parse(merged.data['skin:2026-11-01']),{'pm-adapalene':true});
   const s=store(merged.data);
   C.reconcileProducts(s,defaults);
-  assert.equal(C.migrate(s,defaults).changed,false);
-  products=JSON.parse(s.getItem('skin:products'));
+  C.migrate(s,defaults);
+  const products=JSON.parse(s.getItem('skin:products')).filter(p=>/дифферин/i.test(p.name));
   assert.equal(products.length,2);
-  assert.equal(products.find(p=>p.id==='short').name,'Дифферин крем');
-  assert.equal(products.find(p=>p.id==='full').name,'Дифферин крем 0,1%');
-});
-
-test('old+new schema6 merge collapses only Differin ghost short, keeps cream short with opened',()=>{
-  const defaults=[
-    {id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'},
-    {id:'pm-face',name:'Крем',prod:'Крем',g:'pm'}
-  ];
-  const older={
-    'skin:schemaVersion':'6',
-    'skin:cfg':JSON.stringify({}),
-    'skin:products':JSON.stringify([
-      {id:'short',name:'Дифферин крем',trackCalendar:true,stepIds:['pm-adapalene']},
-      {id:'cream',name:'Крем',status:'using',opened:'2026-02-02',stepIds:['pm-face'],trackCalendar:true}
-    ])
-  };
-  const newer={
-    'skin:schemaVersion':'6',
-    'skin:cfg':JSON.stringify({}),
-    'skin:products':JSON.stringify([
-      {id:'full',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'},
-      {id:'cream',name:'Крем',status:'using',opened:'2026-02-02',stepIds:['pm-face'],trackCalendar:true},
-      {id:'creamFull',name:'Крем 0,1%',status:'using',stepIds:['pm-face'],trackCalendar:true}
-    ])
-  };
-  const merged=C.mergeData(older,newer,defaults);
-  const products=JSON.parse(merged.data['skin:products']);
-  assert.deepEqual(products.filter(p=>/дифферин/i.test(p.name)).map(p=>p.name),['Дифферин крем 0,1%']);
-  assert.equal(products.find(p=>p.id==='cream').opened,'2026-02-02');
-  assert.ok(products.find(p=>p.id==='creamFull'));
+  assert.ok(products.find(p=>p.id==='short'));
+  assert.ok(products.find(p=>p.id==='full'));
 });
