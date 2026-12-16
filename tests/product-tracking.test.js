@@ -365,3 +365,53 @@ test('Differin short+full still merges; reconcile and migrate stay idempotent',(
   assert.equal(C.migrate(s,defaults).changed,false);
   assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
 });
+
+
+test('mergeData without defaults keeps prod/next short+full cards idempotently',()=>{
+  const data={
+    'skin:schemaVersion':'6',
+    'skin:cfg':JSON.stringify({steps:{'pm-face':{prod:'Крем',next:'Крем 0,1%'}}}),
+    'skin:products':JSON.stringify([
+      {id:'using',name:'Крем',status:'using',opened:'2026-01-01',stepIds:['pm-face'],trackCalendar:true},
+      {id:'full',name:'Крем 0,1%',status:'using',stepIds:['pm-face'],trackCalendar:true}
+    ])
+  };
+  const once=C.mergeData(data,data);
+  const twice=C.mergeData(once.data,once.data);
+  const products=JSON.parse(twice.data['skin:products']);
+  assert.equal(products.length,2);
+  assert.equal(products.find(p=>p.id==='using').opened,'2026-01-01');
+  assert.equal(products.find(p=>p.id==='using').name,'Крем');
+  assert.equal(products.find(p=>p.id==='full').name,'Крем 0,1%');
+});
+
+test('mergeData/reconcile with defaults still collapses Differin short+full and keeps cream pair',()=>{
+  const defaults=[
+    {id:'pm-adapalene',name:'Адапален',prod:'Дифферин крем 0,1%',g:'pm'},
+    {id:'pm-face',name:'Крем',prod:'Крем',next:'Крем 0,1%',g:'pm'}
+  ];
+  const data={
+    'skin:schemaVersion':'6',
+    'skin:cfg':JSON.stringify({steps:{'pm-face':{prod:'Крем',next:'Крем 0,1%'}}}),
+    'skin:products':JSON.stringify([
+      {id:'cream',name:'Крем',status:'using',opened:'2026-02-02',stepIds:['pm-face'],trackCalendar:true},
+      {id:'creamFull',name:'Крем 0,1%',status:'using',stepIds:['pm-face'],trackCalendar:true},
+      {id:'short',name:'Дифферин крем',trackCalendar:true,stepIds:['pm-adapalene']},
+      {id:'diff',name:'Дифферин крем 0,1%',trackCalendar:true,stepIds:['pm-adapalene'],opened:'2026-01-01'}
+    ]),
+    'skin:2026-12-09':JSON.stringify({'pm-adapalene':true})
+  };
+  const merged=C.mergeData(data,data,defaults);
+  let products=JSON.parse(merged.data['skin:products']);
+  assert.equal(products.find(p=>p.id==='cream').opened,'2026-02-02');
+  assert.ok(products.find(p=>p.id==='creamFull'));
+  assert.equal(products.filter(p=>/дифферин/i.test(p.name)).length,1);
+  assert.equal(products.find(p=>/дифферин/i.test(p.name)).id,'diff');
+  const s=store(merged.data);
+  C.reconcileProducts(s,defaults);
+  products=JSON.parse(s.getItem('skin:products'));
+  assert.equal(products.find(p=>p.id==='cream').name,'Крем');
+  assert.equal(products.find(p=>p.id==='creamFull').name,'Крем 0,1%');
+  assert.deepEqual(products.filter(p=>/дифферин/i.test(p.name)).map(p=>p.name),['Дифферин крем 0,1%']);
+  assert.deepEqual(JSON.parse(s.getItem('skin:2026-12-09')),{'pm-adapalene':true});
+});

@@ -175,12 +175,12 @@ async function exportBackup(){const j={app:'umyvanie',v:2,saved:new Date().toISO
 async function safety(){await G.safetyPhotos(await photosExport());localStorage.setItem('skin2:safety:restore',JSON.stringify({app:'umyvanie',v:2,saved:new Date().toISOString(),data:C.snapshot(localStorage),photosInIndexedDB:true}))}
 async function importBackup(j,mode){
  const incoming=C.validBackup(j),local=C.snapshot(localStorage);
- const merged=C.mergeData(local,C.upgradeBackupData(incoming,app.DEF));
+ const merged=C.mergeData(local,C.upgradeBackupData(incoming,app.DEF),app.DEF);
  const chosen=mode||await chooseImport(merged.conflicts,Object.keys(incoming).length);
  if(!chosen)return false;
  await safety();
  if(j.photos)await importPhotos(j.photos,chosen==='replace');
- const data=chosen==='replace'?C.normalizeBackupData(incoming):merged.data;
+ const data=chosen==='replace'?C.normalizeBackupData(incoming,app.DEF):merged.data;
  if(chosen==='replace')for(const k of Object.keys(local))if(!(k in data))localStorage.removeItem(k);
  for(const [k,v] of Object.entries(data))localStorage.setItem(k,v);
  C.migrate(localStorage,app.DEF);
