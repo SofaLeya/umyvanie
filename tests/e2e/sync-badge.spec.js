@@ -54,18 +54,28 @@ for(const width of [320,390]){
 
 test('первая облачная копия: кнопка ведёт к безопасному восстановлению, а не перезаписывает её',async({page})=>{
   await page.addInitScript(()=>localStorage.setItem('yds:umyvanie',JSON.stringify({tok:'fixture',dev:'fixture'})));
-  let uploads=0;
-  await page.route('https://cloud-api.yandex.net/**',route=>{
+  let uploads=0,release;
+  await page.route('https://cloud-api.yandex.net/**',async route=>{
     if(route.request().url().includes('/upload?'))uploads++;
+    if(!release)await new Promise(resolve=>{release=resolve});
     return route.fulfill({json:{modified:'remote'}});
   });
   await page.goto('/');
   const badge=page.locator('.ydsync-badge');
+  const nav=page.getByRole('navigation',{name:'Разделы'});
+  try{
+    await expect.poll(()=>!!release).toBe(true);
+    await nav.getByRole('button',{name:'Ещё'}).click();
+    await expect(page.locator('[data-yds=restore]')).toBeDisabled();
+    await expect(page.locator('[data-yds=now]')).toBeDisabled();
+    await nav.getByRole('button',{name:'Сегодня'}).click();
+  }finally{release?.()}
   await expect(badge).toHaveAttribute('data-sync-state','restore');
   await badge.click();
   await expect(page.locator('.ydsync-box')).toBeVisible();
   await expect(page.locator('.ydsync-box')).toContainText('В Диске есть копия');
   await expect(page.locator('[data-yds=restore]')).toBeVisible();
+  await expect(page.locator('[data-yds=restore]')).toBeEnabled();
   expect(uploads).toBe(0);
 });
 

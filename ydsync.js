@@ -155,12 +155,12 @@
         (msg?'<div style="color:#e0556b">'+esc(msg)+'</div>':'')+
         '<div><button type="button" data-yds="in" style="'+BTN+prim()+'">Войти через Яндекс</button></div>';
     }else{
-      var at=m.at?new Date(m.at):null;
+      var at=m.at?new Date(m.at):null,locked=busy||st==='wait',disabled=locked?' disabled aria-disabled="true"':'',lockStyle=locked?'opacity:.5;cursor:wait;':'';
       s+='<div>'+(st==='restore'?'В Диске есть копия. Выбери восстановление перед синхронизацией.':st==='wait'?'Синхронизирую…':st==='err'?'<span style="color:#e0556b">Не получилось: '+esc(msg)+'</span>':'✅ Подключено'+(at?'. Последняя синхронизация: '+(iso(at)===iso(new Date())?'сегодня':at.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}))+' в '+p2(at.getHours())+':'+p2(at.getMinutes()):''))+'</div>'+
         '<div style="opacity:.75;font-size:13px">Копии за последние 14 дней лежат там же, в папке «Копии».</div>'+
-        '<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><button type="button" data-yds="now" style="'+BTN+prim()+'">Синхронизировать сейчас</button>'+
-        '<button type="button" data-yds="restore" style="'+BTN+prim()+'">Восстановить с Диска</button>'+
-        '<button type="button" data-yds="out" style="'+LNK+'">отключить</button></div>';
+        '<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><button type="button" data-yds="now"'+disabled+' style="'+BTN+prim()+lockStyle+'">Синхронизировать сейчас</button>'+
+        '<button type="button" data-yds="restore"'+disabled+' style="'+BTN+prim()+lockStyle+'">Восстановить с Диска</button>'+
+        '<button type="button" data-yds="out"'+disabled+' style="'+LNK+lockStyle+'">отключить</button></div>';
     }
     return s+'</div>'}
   function paintBadge(){
@@ -202,7 +202,7 @@
         return
       }
       var b=e.target.closest&&e.target.closest('[data-yds]');if(!b)return;e.preventDefault();
-      var a=b.getAttribute('data-yds');if(a==='in')login();else if(a==='now'&&!busy&&st!=='wait'){clearTimeout(timer);sync()}else if(a==='restore'&&!busy&&st!=='wait')restore();else if(a==='out')logout()});
+      var a=b.getAttribute('data-yds');if(a==='in')login();else if(a==='now'&&!busy&&st!=='wait'){clearTimeout(timer);sync()}else if(a==='restore'&&!busy&&st!=='wait')restore();else if(a==='out'&&!busy&&st!=='wait')logout()});
     document.addEventListener('visibilitychange',function(){if(!on())return;
       if(document.visibilityState==='visible')setTimeout(sync,800);
       else if(dirty()){clearTimeout(timer);sync()}}); // свернули с неотправленным - отправляем сразу
