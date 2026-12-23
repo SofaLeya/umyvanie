@@ -38,7 +38,18 @@ header{padding:0 2px 2px;gap:0}
 .hrow{align-items:center;gap:8px}
 h1{font:400 1.55rem/1.2 var(--display);color:var(--fg);background:none}
 .date{font-size:.8rem;text-transform:capitalize;color:var(--muted)}
-.ydsync-badge{margin-left:auto;border:1px solid var(--line);border-radius:999px;padding:4px 8px;font-size:.68rem;max-width:110px;overflow:hidden;text-overflow:ellipsis}
+.ydsync-badge{margin-left:auto;display:inline-flex;flex:none;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:44px;width:96px;border:1px solid var(--line);border-radius:14px;padding:4px;color:var(--accent);background:var(--surface);font-size:.72rem;line-height:1.15;font-weight:600;white-space:nowrap;cursor:pointer}
+@media(max-width:350px){.hrow:has(.ydsync-badge:not([hidden])) h1{font-size:1.3rem}}
+.ydsync-caption{display:flex;align-items:center;gap:4px}
+.ydsync-arrow{display:inline-block;font-size:1rem;line-height:1}
+.ydsync-status{font-size:.67rem;font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted)}
+.ydsync-badge[data-sync-state=err] .ydsync-status,.ydsync-badge[data-sync-state=restore] .ydsync-status{color:var(--warn)}
+.ydsync-badge:disabled{cursor:wait}
+.ydsync-badge:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ydsync-badge:not(:disabled):active{background:var(--accent-soft)}
+.ydsync-badge[data-sync-state=wait] .ydsync-arrow{animation:ydsync-spin 1s linear infinite}
+@keyframes ydsync-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.ydsync-badge[data-sync-state=wait] .ydsync-arrow{animation:none}}
 .phase,.track,.backup,.product-card,.care-overview,.care-settings{background:var(--surface);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}
 .phase{padding:0;border:0;border-radius:0;background:none;box-shadow:none;gap:3px}
 .phase .big{font-size:.87rem;line-height:1.25}
